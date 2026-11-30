@@ -524,7 +524,7 @@ internal sealed class LocalAiPageViewModel : INavigationAware, IDisposable, INot
 
     public bool IsCustomModelActive => !string.IsNullOrWhiteSpace(_customModelReference);
 
-    public bool CanApplyModel => !IsBusy && HasInstalledModel && IsSetupAvailable && _hardware is not null &&
+    public bool CanApplyModel => !IsBusy && _hardware is not null &&
         (IsCustomModelActive ||
          (SelectedModelOptionId is { } id &&
           !string.Equals(id, _installedPlan?.Model.Id ?? _runtimeSnapshot.ModelId, StringComparison.OrdinalIgnoreCase)));
@@ -547,6 +547,23 @@ internal sealed class LocalAiPageViewModel : INavigationAware, IDisposable, INot
 
     private bool HasManagedInstall => LocalAiRuntimePresentation.HasManagedInstall(_runtimeSnapshot);
 
+    private string? GetActiveLocalOrCatalogModel()
+    {
+        string? active = ChatModelPreferencesStore.Instance.ActiveSelectedModel;
+        if (!string.IsNullOrWhiteSpace(active) &&
+            (_modelOptions.Any(o => string.Equals(o.ModelId, active, StringComparison.OrdinalIgnoreCase)) ||
+             IsOllamaModelIdentifier(active) ||
+             LocalModelCatalog.Find(active) is not null ||
+             LocalModelCatalog.FindInstalled(active) is not null))
+        {
+            return active;
+        }
+
+        return _installedPlan?.Model.Id ??
+               _modelOptions.FirstOrDefault()?.ModelId ??
+               LocalModelCatalog.Models.FirstOrDefault()?.Id;
+    }
+
     /// <summary>Subscribes the page and starts runtime and availability refreshes.</summary>
     public void Activate(object? parameter)
     {
@@ -562,7 +579,7 @@ internal sealed class LocalAiPageViewModel : INavigationAware, IDisposable, INot
             _subscribed = true;
         }
 
-        string? activePref = IsTestEnvironment ? null : ChatModelPreferencesStore.Instance.ActiveSelectedModel;
+        string? activePref = IsTestEnvironment ? null : GetActiveLocalOrCatalogModel();
         if (!string.IsNullOrWhiteSpace(activePref))
         {
             _selectedModelOptionId = activePref;
@@ -598,8 +615,8 @@ internal sealed class LocalAiPageViewModel : INavigationAware, IDisposable, INot
         if (!IsActive) return;
         ApplyOnUiThread(() =>
         {
-            if (ChatModelPreferencesStore.Instance.ActiveSelectedModel is { } activeModel &&
-                !string.Equals(_selectedModelOptionId, activeModel, StringComparison.OrdinalIgnoreCase))
+            string? activeModel = GetActiveLocalOrCatalogModel();
+            if (activeModel is not null && !string.Equals(_selectedModelOptionId, activeModel, StringComparison.OrdinalIgnoreCase))
             {
                 _selectedModelOptionId = activeModel;
                 OnPropertyChanged(null);
@@ -1269,15 +1286,17 @@ internal sealed class LocalAiPageViewModel : INavigationAware, IDisposable, INot
             _hardware = selection.Hardware;
             _installedPlan = selection.InstalledPlan;
             _modelOptions = selection.Options;
-            string? activePref = IsTestEnvironment ? null : ChatModelPreferencesStore.Instance.ActiveSelectedModel;
-            if (!string.IsNullOrWhiteSpace(activePref))
+            string? activePref = IsTestEnvironment ? null : GetActiveLocalOrCatalogModel();
+            if (!string.IsNullOrWhiteSpace(activePref) &&
+                _modelOptions.Any(option => string.Equals(option.ModelId, activePref, StringComparison.OrdinalIgnoreCase)))
             {
                 _selectedModelOptionId = activePref;
             }
-            else if (_selectedModelOptionId is null ||
-                !_modelOptions.Any(option => string.Equals(option.ModelId, _selectedModelOptionId, StringComparison.OrdinalIgnoreCase)))
+            else
             {
-                _selectedModelOptionId = _installedPlan?.Model.Id ?? _modelOptions.FirstOrDefault()?.ModelId;
+                _selectedModelOptionId = _installedPlan?.Model.Id ??
+                                         _modelOptions.FirstOrDefault()?.ModelId ??
+                                         LocalModelCatalog.Models.FirstOrDefault()?.Id;
             }
         }
         OnPropertyChanged(null);

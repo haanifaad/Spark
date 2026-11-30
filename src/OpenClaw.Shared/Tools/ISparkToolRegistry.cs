@@ -43,4 +43,8 @@ public interface ISparkToolRegistry
     Task<SparkToolExecutionResponse> ExecuteToolAsync(
         SparkToolExecutionRequest request,
         CancellationToken cancellationToken = default);
+
+    Task<bool> UndoOperationAsync(
+        string operationId,
+        CancellationToken cancellationToken = default);
 }

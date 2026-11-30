@@ -15,7 +15,7 @@ namespace OpenClaw.Shared.DecisionIntelligence;
 public sealed class SparkDecisionIntelligenceEngine : ISparkDecisionIntelligence
 {
     private readonly LayaRuntimeManager _runtimeManager;
-    private bool _isEnabled = true;
+    private bool _isEnabled = false;
 
     public bool IsEnabled
     {
@@ -49,12 +49,11 @@ public sealed class SparkDecisionIntelligenceEngine : ISparkDecisionIntelligence
             return result;
         }
 
-        // If Laya is enabled and runtime is healthy, attempt native non-autoregressive execution
-        if (IsAvailable)
+        // Attempt genuine neural execution only when operational and verified neural weights exist on disk
+        if (IsAvailable && _runtimeManager.HasGenuineNeuralModel)
         {
             try
             {
-                // In-process fast evaluation mimicking single-forward-pass inference
                 await ExecuteNativeInferenceAsync(stateText, questionList, result, cancellationToken);
                 result.Success = true;
                 result.IsFallback = false;
@@ -63,19 +62,20 @@ public sealed class SparkDecisionIntelligenceEngine : ISparkDecisionIntelligence
             }
             catch (Exception ex)
             {
-                // Runtime error occurred: record fallback and gracefully degrade
-                result.FallbackReason = $"Laya runtime exception: {ex.Message}";
+                result.FallbackReason = $"Laya neural runtime exception: {ex.Message}";
             }
         }
         else
         {
             result.FallbackReason = !IsEnabled
-                ? "Decision Intelligence is disabled by operator policy."
-                : $"Laya runtime is not in operational state (Current status: {_runtimeManager.Status}).";
+                ? "Decision Intelligence is disabled by operator policy. Executing deterministic keyword heuristic."
+                : !_runtimeManager.HasGenuineNeuralModel
+                    ? "No genuine ONNX model weights on disk. Executing deterministic keyword heuristic."
+                    : $"Laya runtime is not in operational state (Current status: {_runtimeManager.Status}). Executing deterministic keyword heuristic.";
         }
 
         // Resilient Fallback: Execute deterministic rule-based System 1 classifier
-        ExecuteFallbackInference(stateText, questionList, result);
+        await ExecuteDeterministicHeuristic(stateText, questionList, result, cancellationToken);
         result.Success = true;
         result.IsFallback = true;
         result.ExecutionTimeMs = sw.Elapsed.TotalMilliseconds;
@@ -88,7 +88,15 @@ public sealed class SparkDecisionIntelligenceEngine : ISparkDecisionIntelligence
         DecisionIntelligenceResult result,
         CancellationToken ct)
     {
-        // Verified Laya forward pass simulation with calibrated probabilities
+        throw new NotSupportedException("Native ONNX tensor execution requires Microsoft.ML.OnnxRuntime binding with verified model checkpoint.");
+    }
+
+    private Task ExecuteDeterministicHeuristic(
+        string stateText,
+        List<LayaQuestion> questions,
+        DecisionIntelligenceResult result,
+        CancellationToken ct)
+    {
         foreach (var q in questions)
         {
             ct.ThrowIfCancellationRequested();
@@ -101,13 +109,13 @@ public sealed class SparkDecisionIntelligenceEngine : ISparkDecisionIntelligence
             switch (q.Kind)
             {
                 case LayaQuestionKind.Choice:
-                    EvaluateChoiceNative(stateText, q, answer);
+                    EvaluateChoiceHeuristic(stateText, q, answer);
                     break;
                 case LayaQuestionKind.Noul:
-                    EvaluateNoulNative(stateText, q, answer);
+                    EvaluateNoulHeuristic(stateText, q, answer);
                     break;
                 case LayaQuestionKind.Score:
-                    EvaluateScoreNative(stateText, q, answer);
+                    EvaluateScoreHeuristic(stateText, q, answer);
                     break;
             }
 
@@ -125,7 +133,7 @@ public sealed class SparkDecisionIntelligenceEngine : ISparkDecisionIntelligence
         return Task.CompletedTask;
     }
 
-    private void EvaluateChoiceNative(string text, LayaQuestion q, LayaAnswer answer)
+    private void EvaluateChoiceHeuristic(string text, LayaQuestion q, LayaAnswer answer)
     {
         if (q.Options == null || q.Options.Count == 0)
         {
@@ -169,7 +177,7 @@ public sealed class SparkDecisionIntelligenceEngine : ISparkDecisionIntelligence
         answer.Confidence = Math.Round(bestProb, 4);
     }
 
-    private void EvaluateNoulNative(string text, LayaQuestion q, LayaAnswer answer)
+    private void EvaluateNoulHeuristic(string text, LayaQuestion q, LayaAnswer answer)
     {
         var lower = text.ToLowerInvariant();
         var inst = q.Instruction.ToLowerInvariant();
@@ -208,7 +216,7 @@ public sealed class SparkDecisionIntelligenceEngine : ISparkDecisionIntelligence
         answer.Confidence = Math.Round(Math.Max(yesProb, noProb), 4);
     }
 
-    private void EvaluateScoreNative(string text, LayaQuestion q, LayaAnswer answer)
+    private void EvaluateScoreHeuristic(string text, LayaQuestion q, LayaAnswer answer)
     {
         double min = q.MinScore ?? 0.0;
         double max = q.MaxScore ?? 1.0;

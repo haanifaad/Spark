@@ -23,7 +23,7 @@
             <SolidColorBrush x:Key="SparkBrandAccentPressedBrush" Color="#FFEA580C" />
             <SolidColorBrush x:Key="SparkBrandAccentSubtleBrush" Color="#26F97316" />
 
-            <!-- Mark-LVII Voice Mode Cyan/Blue Accent -->
+            <!-- SPARK Voice Mode Cyan/Blue Accent -->
             <SolidColorBrush x:Key="SparkVoiceCyanBrush" Color="#FF00D4FF" />
             <SolidColorBrush x:Key="SparkVoiceCyanSubtleBrush" Color="#1F00D4FF" />
             <SolidColorBrush x:Key="SparkVoiceNavyBackgroundBrush" Color="#FF00060A" />

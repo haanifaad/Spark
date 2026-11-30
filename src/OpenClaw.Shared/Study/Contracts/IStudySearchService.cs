@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using OpenClaw.Shared.Memory;
 using OpenClaw.Shared.Study.Domain;
 
 namespace OpenClaw.Shared.Study.Contracts;
@@ -12,7 +13,9 @@ public sealed record StudySearchRequest(
     string? CollectionId = null,
     string? DocumentId = null,
     int MaxResults = 10,
-    double MinScore = 0.05
+    double MinScore = 0.05,
+    SearchMode SearchMode = SearchMode.Hybrid,
+    float[]? QueryEmbedding = null
 );
 
 public sealed record StudySearchResultItem(
@@ -24,14 +27,16 @@ public sealed record StudySearchResultItem(
     string Content,
     string Snippet,
     double RelevanceScore,
-    IReadOnlyList<string> MatchedKeywords
+    IReadOnlyList<string> MatchedKeywords,
+    StudyChunkCitation? Citation = null
 );
 
 public sealed record StudySearchResponse(
     string Query,
     int TotalMatches,
     IReadOnlyList<StudySearchResultItem> Results,
-    long DurationMs
+    long DurationMs,
+    SearchMode EffectiveSearchMode = SearchMode.Hybrid
 );
 
 /// <summary>

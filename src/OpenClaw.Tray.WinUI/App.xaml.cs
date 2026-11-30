@@ -555,14 +555,25 @@ public partial class App : Application, OpenClawTray.Services.IAppCommands, IPer
         }
         catch (Exception ex)
         {
-            // Additive plumbing must never take the tray down. A build/validation
-            // failure is logged and leaves _services null, so the navigation
-            // activation hook stays a no-op. Wiring regressions are caught by tests
-            // (AppServiceRegistrationTests builds with ValidateOnBuild).
             _services = null;
-            Logger.Error($"Service provider initialization failed: {ex}");
+            var fatalError = $"Fatal Dependency Injection validation failure during SPARK startup:\n\n{ex}";
+            Logger.Error(fatalError);
+
+            // Fail-loud DI enforcement in Debug or CI (WP-01)
+#if DEBUG
+            MessageBoxW(IntPtr.Zero, fatalError, "SPARK Fatal Startup Error", 0x00000010 /* MB_ICONERROR | MB_OK */);
+#else
+            if (string.Equals(Environment.GetEnvironmentVariable("CI"), "true", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(Environment.GetEnvironmentVariable("SPARK_FAIL_LOUD_DI"), "true", StringComparison.OrdinalIgnoreCase))
+            {
+                MessageBoxW(IntPtr.Zero, fatalError, "SPARK Fatal Startup Error", 0x00000010);
+            }
+#endif
         }
     }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern int MessageBoxW(IntPtr window, string text, string caption, uint type);
 
     protected override void OnLaunched(LaunchActivatedEventArgs args) =>
         AsyncEventHandlerGuard.Run(

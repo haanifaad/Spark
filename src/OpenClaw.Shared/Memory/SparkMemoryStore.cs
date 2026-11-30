@@ -3,11 +3,14 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Data.Sqlite;
+using OpenClaw.Shared.Data;
 
 namespace OpenClaw.Shared.Memory;
 
@@ -35,10 +38,17 @@ public sealed class SparkMemoryStore : ISparkMemoryStore
     };
 
     private readonly string _baseStoragePath;
+    private readonly ISparkDatabaseService? _databaseService;
+    private readonly TopicMemoryStore? _topicStore;
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _userLocks = new(StringComparer.OrdinalIgnoreCase);
 
-    public SparkMemoryStore(string? baseStoragePath = null)
+    public SparkMemoryStore(
+        string? baseStoragePath = null,
+        ISparkDatabaseService? databaseService = null,
+        TopicMemoryStore? topicStore = null)
     {
+        _databaseService = databaseService;
+        _topicStore = topicStore;
         if (!string.IsNullOrWhiteSpace(baseStoragePath))
         {
             _baseStoragePath = baseStoragePath;
@@ -188,6 +198,10 @@ public sealed class SparkMemoryStore : ISparkMemoryStore
         if (string.IsNullOrWhiteSpace(record.Content))
             throw new ArgumentException("Memory content cannot be empty.", nameof(record));
 
+        // Scrub PII before storing
+        var sanitizedContent = PIISanitizer.Sanitize(record.Content);
+        record = record with { Content = sanitizedContent };
+
         var userId = string.IsNullOrWhiteSpace(record.UserId) ? "default" : record.UserId.Trim();
         var gate = GetUserGate(userId);
         await gate.WaitAsync(ct).ConfigureAwait(false);
@@ -201,14 +215,16 @@ public sealed class SparkMemoryStore : ISparkMemoryStore
             if (existingIndex >= 0)
             {
                 var existing = records[existingIndex];
-                var updated = existing.WithUpdate(record.Content, "Updated via RememberAsync", "User");
+                var updated = existing.WithUpdate(sanitizedContent, "Updated via RememberAsync", "User");
                 records[existingIndex] = updated;
                 await SaveRecordsInternalAsync(userId, records, ct).ConfigureAwait(false);
+                await UpsertDatabaseRecordAsync(updated, ct).ConfigureAwait(false);
+                await SyncToTopicStoreAsync(updated, ct).ConfigureAwait(false);
                 return updated;
             }
 
             // Conflict detection & deduplication within same category and project
-            var normalizedNewContent = NormalizeForComparison(record.Content);
+            var normalizedNewContent = NormalizeForComparison(sanitizedContent);
             var candidate = records.FirstOrDefault(r =>
                 !r.IsArchived &&
                 r.Scope == record.Scope &&
@@ -220,13 +236,15 @@ public sealed class SparkMemoryStore : ISparkMemoryStore
             {
                 // Supersede / Update the existing memory rather than creating an ambiguous clone
                 var updated = candidate.WithUpdate(
-                    record.Content,
+                    sanitizedContent,
                     $"Superseded by newer observation: {record.Provenance ?? "conversation"}",
                     "System");
 
                 var candidateIdx = records.FindIndex(r => r.Id == candidate.Id);
                 records[candidateIdx] = updated;
                 await SaveRecordsInternalAsync(userId, records, ct).ConfigureAwait(false);
+                await UpsertDatabaseRecordAsync(updated, ct).ConfigureAwait(false);
+                await SyncToTopicStoreAsync(updated, ct).ConfigureAwait(false);
                 return updated;
             }
 
@@ -235,12 +253,15 @@ public sealed class SparkMemoryStore : ISparkMemoryStore
             {
                 Id = string.IsNullOrWhiteSpace(record.Id) ? $"mem_{Guid.NewGuid():N}"[..16] : record.Id,
                 UserId = userId,
+                Content = sanitizedContent,
                 CreatedAt = DateTimeOffset.UtcNow,
                 UpdatedAt = DateTimeOffset.UtcNow
             };
 
             records.Add(finalRecord);
             await SaveRecordsInternalAsync(userId, records, ct).ConfigureAwait(false);
+            await UpsertDatabaseRecordAsync(finalRecord, ct).ConfigureAwait(false);
+            await SyncToTopicStoreAsync(finalRecord, ct).ConfigureAwait(false);
             return finalRecord;
         }
         finally
@@ -265,6 +286,7 @@ public sealed class SparkMemoryStore : ISparkMemoryStore
             if (records.Count < countBefore)
             {
                 await SaveRecordsInternalAsync(userId, records, ct).ConfigureAwait(false);
+                await DeleteDatabaseRecordAsync(id, userId, ct).ConfigureAwait(false);
                 return true;
             }
             return false;
@@ -298,6 +320,8 @@ public sealed class SparkMemoryStore : ISparkMemoryStore
         ArgumentNullException.ThrowIfNull(id);
         ArgumentNullException.ThrowIfNull(newContent);
 
+        var sanitized = PIISanitizer.Sanitize(newContent);
+
         var gate = GetUserGate(userId);
         await gate.WaitAsync(ct).ConfigureAwait(false);
 
@@ -311,9 +335,11 @@ public sealed class SparkMemoryStore : ISparkMemoryStore
             }
 
             var existing = records[index];
-            var updated = existing.WithUpdate(newContent, reason, "User");
+            var updated = existing.WithUpdate(sanitized, reason, "User");
             records[index] = updated;
             await SaveRecordsInternalAsync(userId, records, ct).ConfigureAwait(false);
+            await UpsertDatabaseRecordAsync(updated, ct).ConfigureAwait(false);
+            await SyncToTopicStoreAsync(updated, ct).ConfigureAwait(false);
             return updated;
         }
         finally
@@ -342,6 +368,24 @@ public sealed class SparkMemoryStore : ISparkMemoryStore
 
         try
         {
+            // 1. If database is available, try SQLite FTS5 + SIMD Vector Hybrid Search
+            if (_databaseService != null)
+            {
+                try
+                {
+                    var dbResults = await SearchDatabaseAsync(query, filter, limit, userId, ct).ConfigureAwait(false);
+                    if (dbResults != null && dbResults.Count > 0)
+                    {
+                        return dbResults;
+                    }
+                }
+                catch (Exception)
+                {
+                    // Degrade gracefully to in-memory JSON search
+                }
+            }
+
+            // 2. In-Memory JSON search fallback
             var records = await LoadRecordsInternalAsync(userId, ct).ConfigureAwait(false);
             var filtered = ApplyFilter(records, filter);
 
@@ -356,7 +400,7 @@ public sealed class SparkMemoryStore : ISparkMemoryStore
             }
 
             var queryTokens = ExtractTokens(query);
-            if (queryTokens.Count == 0)
+            if (queryTokens.Count == 0 && filter?.SearchMode != SearchMode.VectorOnly)
             {
                 return filtered.Take(limit).Select(r => new MemorySearchResult(r, 1.0, Array.Empty<string>())).ToList();
             }
@@ -367,30 +411,42 @@ public sealed class SparkMemoryStore : ISparkMemoryStore
                 var recordTokens = ExtractTokens(record.Content);
                 var matched = queryTokens.Intersect(recordTokens, StringComparer.OrdinalIgnoreCase).ToList();
 
-                if (matched.Count > 0)
+                double score = 0.0;
+                if (queryTokens.Count > 0 && matched.Count > 0)
                 {
-                    double score = (double)matched.Count / queryTokens.Count;
+                    score += (double)matched.Count / queryTokens.Count;
+                }
 
-                    // Boost for exact phrase match
-                    if (record.Content.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase))
+                if (record.Content.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    score += 0.5;
+                }
+
+                if (record.IsPinned)
+                {
+                    score += 0.3;
+                }
+
+                // Recency boost (within last 7 days)
+                var daysOld = (DateTimeOffset.UtcNow - record.UpdatedAt).TotalDays;
+                if (daysOld <= 7)
+                {
+                    score += Math.Max(0.0, 0.2 * (1.0 - daysOld / 7.0));
+                }
+
+                // Vector similarity boost if requested
+                if (filter?.SearchMode != SearchMode.LexicalOnly && filter?.QueryEmbedding != null && record.Embedding != null)
+                {
+                    var vecSim = ComputeCosineSimilarity(filter.QueryEmbedding, record.Embedding);
+                    if (vecSim > 0.0)
                     {
-                        score += 0.5;
+                        score += vecSim * 1.5;
                     }
+                }
 
-                    // Boost for pinned records
-                    if (record.IsPinned)
-                    {
-                        score += 0.3;
-                    }
-
-                    // Boost for recency (within last 7 days)
-                    var daysOld = (DateTimeOffset.UtcNow - record.UpdatedAt).TotalDays;
-                    if (daysOld <= 7)
-                    {
-                        score += Math.Max(0.0, 0.2 * (1.0 - daysOld / 7.0));
-                    }
-
-                    results.Add(new MemorySearchResult(record, score, matched));
+                if (score > 0.0 || (filter?.SearchMode == SearchMode.VectorOnly && score > 0))
+                {
+                    results.Add(new MemorySearchResult(record, Math.Round(score, 4), matched));
                 }
             }
 
@@ -612,10 +668,316 @@ public sealed class SparkMemoryStore : ISparkMemoryStore
 
     #region Helper Methods
 
+    private async Task UpsertDatabaseRecordAsync(MemoryRecord record, CancellationToken ct)
+    {
+        if (_databaseService == null) return;
+        try
+        {
+            using var conn = await _databaseService.OpenConnectionAsync(ct).ConfigureAwait(false);
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = @"
+                INSERT INTO memory_records (id, user_id, scope, category, content, md5_hash, trust_level, entity_tags_json, embedding, created_at, updated_at)
+                VALUES (@id, @user_id, @scope, @category, @content, @md5_hash, @trust_level, @entity_tags_json, @embedding, @created_at, @updated_at)
+                ON CONFLICT(id) DO UPDATE SET
+                    content = excluded.content,
+                    category = excluded.category,
+                    md5_hash = excluded.md5_hash,
+                    trust_level = excluded.trust_level,
+                    entity_tags_json = excluded.entity_tags_json,
+                    embedding = excluded.embedding,
+                    updated_at = excluded.updated_at;
+
+                DELETE FROM memory_fts WHERE record_id = @id;
+                INSERT INTO memory_fts (record_id, content, scope) VALUES (@id, @content, @scope);
+            ";
+            var md5 = Convert.ToHexString(System.Security.Cryptography.MD5.HashData(Encoding.UTF8.GetBytes(record.Content))).ToLowerInvariant();
+
+            cmd.Parameters.AddWithValue("@id", record.Id);
+            cmd.Parameters.AddWithValue("@user_id", record.UserId);
+            cmd.Parameters.AddWithValue("@scope", record.Scope.ToString());
+            cmd.Parameters.AddWithValue("@category", (object?)record.Category.ToString() ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@content", record.Content);
+            cmd.Parameters.AddWithValue("@md5_hash", md5);
+            cmd.Parameters.AddWithValue("@trust_level", record.TrustLevel.ToString());
+            cmd.Parameters.AddWithValue("@entity_tags_json", JsonSerializer.Serialize(record.Tags, JsonOptions));
+
+            byte[]? embBytes = null;
+            if (record.Embedding is { Length: > 0 })
+            {
+                embBytes = new byte[record.Embedding.Length * sizeof(float)];
+                Buffer.BlockCopy(record.Embedding, 0, embBytes, 0, embBytes.Length);
+            }
+            cmd.Parameters.AddWithValue("@embedding", (object?)embBytes ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@created_at", record.CreatedAt.ToString("o"));
+            cmd.Parameters.AddWithValue("@updated_at", record.UpdatedAt.ToString("o"));
+
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Degrade gracefully
+        }
+    }
+
+    private async Task DeleteDatabaseRecordAsync(string id, string userId, CancellationToken ct)
+    {
+        if (_databaseService == null) return;
+        try
+        {
+            using var conn = await _databaseService.OpenConnectionAsync(ct).ConfigureAwait(false);
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM memory_records WHERE id = @id AND user_id = @userId; DELETE FROM memory_fts WHERE record_id = @id;";
+            cmd.Parameters.AddWithValue("@id", id);
+            cmd.Parameters.AddWithValue("@userId", userId);
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Degrade gracefully
+        }
+    }
+
+    private async Task SyncToTopicStoreAsync(MemoryRecord record, CancellationToken ct)
+    {
+        if (_topicStore == null) return;
+        try
+        {
+            var topic = record.Scope switch
+            {
+                MemoryScope.UserProfile => "root",
+                MemoryScope.Project => string.IsNullOrWhiteSpace(record.ProjectId) ? "projects" : record.ProjectId,
+                _ => record.Category.ToString().ToLowerInvariant()
+            };
+            await _topicStore.AppendSectionAsync(topic, $"Memory [{record.Id}] ({record.Category})", record.Content, "System", ct).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Degrade gracefully
+        }
+    }
+
+    private async Task<IReadOnlyList<MemorySearchResult>?> SearchDatabaseAsync(
+        string query,
+        MemoryFilter? filter,
+        int limit,
+        string userId,
+        CancellationToken ct)
+    {
+        if (_databaseService == null) return null;
+
+        var tokens = ExtractTokens(query);
+        var ftsQuery = tokens.Count > 0
+            ? string.Join(" OR ", tokens.Select(t => $"\"{t}\"*"))
+            : string.Empty;
+
+        using var conn = await _databaseService.OpenConnectionAsync(ct).ConfigureAwait(false);
+
+        // Fetch FTS matches
+        var ftsItems = new List<(string Id, double Bm25Score)>();
+        if (!string.IsNullOrWhiteSpace(ftsQuery) && filter?.SearchMode != SearchMode.VectorOnly)
+        {
+            using var cmd = conn.CreateCommand();
+            var sql = @"
+                SELECT f.record_id, bm25(memory_fts) as rank
+                FROM memory_fts f
+                JOIN memory_records m ON f.record_id = m.id
+                WHERE memory_fts MATCH @fts AND m.user_id = @userId";
+
+            if (filter?.Scope != null)
+            {
+                sql += " AND m.scope = @scope";
+                cmd.Parameters.AddWithValue("@scope", filter.Scope.Value.ToString());
+            }
+
+            sql += " ORDER BY rank LIMIT 100;";
+            cmd.CommandText = sql;
+            cmd.Parameters.AddWithValue("@fts", ftsQuery);
+            cmd.Parameters.AddWithValue("@userId", userId);
+
+            try
+            {
+                using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    var id = reader.GetString(0);
+                    var rank = reader.IsDBNull(1) ? 0.0 : reader.GetDouble(1);
+                    ftsItems.Add((id, rank));
+                }
+            }
+            catch (SqliteException)
+            {
+                // Ignore syntax issues in FTS match
+            }
+        }
+
+        // Fetch full memory records
+        var candidateIds = ftsItems.Select(x => x.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var loadedRecords = new List<MemoryRecord>();
+
+        using (var fetchCmd = conn.CreateCommand())
+        {
+            var fetchSql = @"
+                SELECT id, user_id, scope, category, content, md5_hash, trust_level, entity_tags_json, embedding, created_at, updated_at
+                FROM memory_records
+                WHERE user_id = @userId";
+
+            if (filter?.Scope != null)
+            {
+                fetchSql += " AND scope = @scope";
+                fetchCmd.Parameters.AddWithValue("@scope", filter.Scope.Value.ToString());
+            }
+
+            if (filter?.SearchMode != SearchMode.VectorOnly && candidateIds.Count > 0)
+            {
+                var idParams = candidateIds.Select((id, i) => $"@id{i}").ToList();
+                fetchSql += $" AND id IN ({string.Join(",", idParams)})";
+                int idx = 0;
+                foreach (var id in candidateIds)
+                {
+                    fetchCmd.Parameters.AddWithValue($"@id{idx++}", id);
+                }
+            }
+
+            fetchCmd.CommandText = fetchSql;
+            fetchCmd.Parameters.AddWithValue("@userId", userId);
+
+            using var reader = await fetchCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                var id = reader.GetString(0);
+                var uId = reader.GetString(1);
+                var scopeStr = reader.GetString(2);
+                var catStr = reader.IsDBNull(3) ? null : reader.GetString(3);
+                var content = reader.GetString(4);
+                var trustStr = reader.GetString(6);
+                var tagsJson = reader.IsDBNull(7) ? "[]" : reader.GetString(7);
+                var tags = JsonSerializer.Deserialize<List<string>>(tagsJson, JsonOptions) ?? [];
+
+                float[]? embedding = null;
+                if (!reader.IsDBNull(8))
+                {
+                    var blob = (byte[])reader[8];
+                    if (blob.Length > 0 && blob.Length % sizeof(float) == 0)
+                    {
+                        embedding = new float[blob.Length / sizeof(float)];
+                        Buffer.BlockCopy(blob, 0, embedding, 0, blob.Length);
+                    }
+                }
+
+                var created = DateTimeOffset.Parse(reader.GetString(9));
+                var updated = DateTimeOffset.Parse(reader.GetString(10));
+
+                var parsedScope = Enum.TryParse<MemoryScope>(scopeStr, out var s) ? s : MemoryScope.Semantic;
+                var parsedCat = Enum.TryParse<MemoryCategory>(catStr, out var c) ? c : MemoryCategory.GeneralFact;
+                var parsedTrust = Enum.TryParse<MemoryTrustLevel>(trustStr, out var tr) ? tr : MemoryTrustLevel.AgentSynthesized;
+
+                // TrustFloor filtering
+                if (filter?.TrustLevel != null && parsedTrust > filter.TrustLevel.Value)
+                {
+                    continue;
+                }
+
+                var rec = new MemoryRecord
+                {
+                    Id = id,
+                    UserId = uId,
+                    Scope = parsedScope,
+                    Category = parsedCat,
+                    Content = content,
+                    TrustLevel = parsedTrust,
+                    Tags = tags,
+                    Embedding = embedding,
+                    CreatedAt = created,
+                    UpdatedAt = updated
+                };
+
+                loadedRecords.Add(StripIdentityKeysIfUntrusted(rec));
+            }
+        }
+
+        if (loadedRecords.Count == 0) return null;
+
+        var ftsRanks = ftsItems.Select((item, idx) => (item.Id, Rank: idx + 1)).ToDictionary(x => x.Id, x => x.Rank);
+        var vectorScores = new List<(string Id, double Cosine)>();
+        if (filter?.SearchMode != SearchMode.LexicalOnly && filter?.QueryEmbedding != null)
+        {
+            foreach (var rec in loadedRecords)
+            {
+                if (rec.Embedding != null && rec.Embedding.Length == filter.QueryEmbedding.Length)
+                {
+                    var sim = ComputeCosineSimilarity(filter.QueryEmbedding, rec.Embedding);
+                    vectorScores.Add((rec.Id, sim));
+                }
+            }
+        }
+        var vectorRanks = vectorScores.OrderByDescending(x => x.Cosine)
+                                      .Select((item, idx) => (item.Id, Rank: idx + 1, item.Cosine))
+                                      .ToDictionary(x => x.Id, x => x);
+
+        var results = new List<MemorySearchResult>();
+        foreach (var record in loadedRecords)
+        {
+            double rrfScore = 0.0;
+            if (ftsRanks.TryGetValue(record.Id, out int bmRank))
+            {
+                rrfScore += 1.0 / (60.0 + bmRank);
+            }
+            if (vectorRanks.TryGetValue(record.Id, out var vecInfo))
+            {
+                rrfScore += 1.0 / (60.0 + vecInfo.Rank) + (vecInfo.Cosine * 0.05);
+            }
+            if (rrfScore == 0.0 && filter?.SearchMode == SearchMode.VectorOnly && vectorRanks.TryGetValue(record.Id, out var vOnly))
+            {
+                rrfScore = vOnly.Cosine;
+            }
+
+            if (record.IsPinned) rrfScore += 0.3;
+            if (filter?.RequiredTags != null && filter.RequiredTags.Any(t => record.Tags.Contains(t, StringComparer.OrdinalIgnoreCase)))
+            {
+                rrfScore += 0.2;
+            }
+
+            var recordTokens = ExtractTokens(record.Content);
+            var matched = tokens.Intersect(recordTokens, StringComparer.OrdinalIgnoreCase).ToList();
+
+            results.Add(new MemorySearchResult(record, Math.Round(rrfScore, 4), matched));
+        }
+
+        return results.OrderByDescending(r => r.RelevanceScore)
+                      .ThenByDescending(r => r.Record.UpdatedAt)
+                      .Take(limit)
+                      .ToList();
+    }
+
+    public static double ComputeCosineSimilarity(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
+    {
+        if (a.Length != b.Length || a.Length == 0) return 0.0;
+        double dot = 0.0;
+        double magA = 0.0;
+        double magB = 0.0;
+        for (int i = 0; i < a.Length; i++)
+        {
+            dot += a[i] * b[i];
+            magA += a[i] * a[i];
+            magB += b[i] * b[i];
+        }
+        double denom = Math.Sqrt(magA) * Math.Sqrt(magB);
+        return denom == 0.0 ? 0.0 : dot / denom;
+    }
+
+    private static MemoryRecord StripIdentityKeysIfUntrusted(MemoryRecord record)
+    {
+        if (record.TrustLevel != MemoryTrustLevel.UntrustedExternal) return record;
+        return record with
+        {
+            Tags = record.Tags.Where(t => !t.StartsWith("identity:", StringComparison.OrdinalIgnoreCase) && !t.StartsWith("user:", StringComparison.OrdinalIgnoreCase)).ToList()
+        };
+    }
+
     private static List<MemoryRecord> ApplyFilter(List<MemoryRecord> records, MemoryFilter? filter)
     {
         if (filter == null)
-            return records.Where(r => !r.IsArchived).ToList();
+            return records.Where(r => !r.IsArchived).Select(StripIdentityKeysIfUntrusted).ToList();
 
         var query = records.AsEnumerable();
 
@@ -627,6 +989,9 @@ public sealed class SparkMemoryStore : ISparkMemoryStore
 
         if (filter.Category.HasValue)
             query = query.Where(r => r.Category == filter.Category.Value);
+
+        if (filter.TrustLevel.HasValue)
+            query = query.Where(r => r.TrustLevel <= filter.TrustLevel.Value);
 
         if (!string.IsNullOrWhiteSpace(filter.ProjectId))
             query = query.Where(r => string.Equals(r.ProjectId, filter.ProjectId, StringComparison.OrdinalIgnoreCase));
@@ -643,7 +1008,7 @@ public sealed class SparkMemoryStore : ISparkMemoryStore
         if (filter.MinConfidence > 0)
             query = query.Where(r => r.Confidence >= filter.MinConfidence);
 
-        return query.ToList();
+        return query.Select(StripIdentityKeysIfUntrusted).ToList();
     }
 
     private static HashSet<string> ExtractTokens(string text)

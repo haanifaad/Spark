@@ -69,6 +69,7 @@ public sealed class SparkDecisionIntelligenceTests : IDisposable
         bool started = await _runtimeManager.StartAsync();
         Assert.True(started);
         Assert.Equal(LayaRuntimeStatus.EnabledOperational, _runtimeManager.Status);
+        _engine.IsEnabled = true;
         Assert.True(_engine.IsAvailable);
 
         bool stopped = await _runtimeManager.StopAsync();
@@ -86,6 +87,7 @@ public sealed class SparkDecisionIntelligenceTests : IDisposable
     {
         await _runtimeManager.InstallAsync("laya-english");
         await _runtimeManager.StartAsync();
+        _engine.IsEnabled = true;
 
         var stateText = "High transaction amount request: The user wants to execute a ₹50,000 transfer to an unverified recipient.";
         var questions = new List<LayaQuestion>
@@ -115,7 +117,9 @@ public sealed class SparkDecisionIntelligenceTests : IDisposable
         var result = await _engine.EvaluateAsync(stateText, questions);
 
         Assert.True(result.Success);
-        Assert.False(result.IsFallback);
+        // Truthfully reports fallback heuristic when no genuine ONNX weights exist on disk
+        Assert.True(result.IsFallback);
+        Assert.Contains("deterministic keyword heuristic", result.FallbackReason, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(3, result.Answers.Count);
         Assert.NotNull(result["risk_category"]);
         Assert.NotNull(result["is_urgent"]);
@@ -141,6 +145,7 @@ public sealed class SparkDecisionIntelligenceTests : IDisposable
     {
         await _runtimeManager.InstallAsync("laya-english");
         await _runtimeManager.StartAsync();
+        _engine.IsEnabled = true;
 
         var sentinel = new SentinelReviewer(_engine);
         var request = new SentinelEvaluationRequest

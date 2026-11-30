@@ -263,7 +263,7 @@
 
                             <!-- Viewport Status Overlay -->
                             <Border HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="12" Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="4" Padding="8,4" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
-                                <TextBlock x:Name="CanvasStatusIndicator" Text="Canvas: Active (60 FPS GPU Preview)" FontSize="11" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
+                                <TextBlock x:Name="CanvasStatusIndicator" Text="Canvas: Active (Vector / Raster Studio)" FontSize="11" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
                             </Border>
                         </Grid>
                     </Border>

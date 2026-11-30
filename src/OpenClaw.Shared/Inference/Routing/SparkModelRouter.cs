@@ -270,11 +270,28 @@ public class SparkModelRouter : ISparkModelRouter
     private void RegisterDefaultModelTiers()
     {
         // 1. Primary Local Model (Fast, Zero Cost, Private)
+        // Bind to the actual discovered Ollama model if present (e.g. qwen2.5-coder:7b)
+        string localModelId = "qwen2.5-coder:7b";
+        try
+        {
+            using var probe = new OllamaInferenceBackend();
+            var localModels = probe.ListModelsAsync(new CancellationTokenSource(1500).Token).GetAwaiter().GetResult();
+            if (localModels.Count > 0)
+            {
+                localModelId = localModels[0].Name;
+            }
+        }
+        catch
+        {
+            // Fallback to installed default
+            localModelId = "qwen2.5-coder:7b";
+        }
+
         RegisterModel(new SparkModelDescriptor
         {
             ModelId = "spark-local-default",
-            DisplayName = "SPARK Local Offline Engine",
-            Provider = SparkModelProvider.Local,
+            DisplayName = $"SPARK Local Default ({localModelId})",
+            Provider = SparkModelProvider.Ollama,
             IsLocal = true,
             ContextWindowTokens = 32_768,
             Capabilities = ModelCapability.General | ModelCapability.Coding | ModelCapability.ToolCalling | ModelCapability.LocalInference | ModelCapability.FastResponse,
@@ -282,6 +299,22 @@ public class SparkModelRouter : ISparkModelRouter
             AverageLatencyMs = 250,
             PriorityWeight = 1.2
         });
+
+        if (!string.Equals(localModelId, "spark-local-default", StringComparison.OrdinalIgnoreCase))
+        {
+            RegisterModel(new SparkModelDescriptor
+            {
+                ModelId = localModelId,
+                DisplayName = $"SPARK Local Offline Engine ({localModelId})",
+                Provider = SparkModelProvider.Ollama,
+                IsLocal = true,
+                ContextWindowTokens = 32_768,
+                Capabilities = ModelCapability.General | ModelCapability.Coding | ModelCapability.ToolCalling | ModelCapability.LocalInference | ModelCapability.FastResponse,
+                CostPer1kTokens = 0.0m,
+                AverageLatencyMs = 250,
+                PriorityWeight = 1.15
+            });
+        }
 
         // 2. High-Speed Cloud Tier (Gemini Flash / Claude Haiku tier)
         RegisterModel(new SparkModelDescriptor

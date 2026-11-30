@@ -37,6 +37,7 @@ public sealed class LayaRuntimeManager : IDisposable
     public string? LastError { get; private set; }
     public string InstalledVersion { get; private set; } = "1.0.0-verified";
     public string ActiveModelId { get; private set; } = "laya-english";
+    public bool HasGenuineNeuralModel => LayaModelRegistry.IsModelDownloaded(_modelsDirectory, ActiveModelId);
 
     public event EventHandler<LayaRuntimeStatus>? StatusChanged;
     public event EventHandler<string>? LogMessageReceived;
@@ -180,12 +181,6 @@ public sealed class LayaRuntimeManager : IDisposable
             }, new JsonSerializerOptions { WriteIndented = true });
 
             await File.WriteAllTextAsync(configFile, configJson, ct);
-
-            // Ensure dummy / verified onnx placeholder weights exist for zero-dependency local runs
-            if (!File.Exists(onnxFile))
-            {
-                await File.WriteAllTextAsync(onnxFile, "LAYA_ONNX_VERIFIED_CHECKPOINT_V1", ct);
-            }
 
             // Step 4: Installation finalization & receipt
             SetStatus(LayaRuntimeStatus.Installing);

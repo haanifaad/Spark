@@ -167,7 +167,7 @@ public sealed partial class LocalAiPage : Page
         OpenLogsButton.IsEnabled = _viewModel.CanOpenLogs;
         RetrySetupButton.IsEnabled = _viewModel.CanRetrySetup;
         RetrySetupButton.Visibility = _viewModel.CanRetrySetup ? Visibility.Visible : Visibility.Collapsed;
-        ChangeModelPanel.Visibility = (_viewModel.HasInstalledModel || _viewModel.ModelOptions.Count > 0 || !string.IsNullOrEmpty(_viewModel.ModelName)) ? Visibility.Visible : Visibility.Collapsed;
+        ChangeModelPanel.Visibility = Visibility.Visible;
         RefreshModelSelection(_viewModel);
         RepairConnectionButton.IsEnabled = _viewModel.CanRepairConnection;
         OpenChatButton.IsEnabled = _viewModel.CanOpenChat;

@@ -237,7 +237,7 @@ public class SparkToolRegistryTests : IDisposable
             Category = SparkToolCategory.Mcp,
             McpServerId = "server_test"
         };
-        registry.RegisterTool(new SparkMcpToolProxy(config, toolMeta));
+        registry.RegisterTool(new SparkMcpToolProxy(mcpManager, config.ToDefinition(), toolMeta));
 
         Assert.Single(registry.ListTools(SparkToolCategory.Mcp));
 

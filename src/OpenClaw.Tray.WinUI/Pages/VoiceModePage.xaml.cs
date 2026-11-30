@@ -9,13 +9,18 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using OpenClaw.Shared.VoiceMode;
 using OpenClawTray.Helpers;
+using OpenClawTray.Presentation;
+using OpenClawTray.Services;
 
 namespace OpenClawTray.Pages;
 
-public sealed partial class VoiceModePage : Page
+public sealed partial class VoiceModePage : Page, INavigationAware
 {
     private static App CurrentApp => (App)Microsoft.UI.Xaml.Application.Current!;
     private readonly IVoiceModeDivisionService _voiceService;
+    private readonly TextToSpeechService _ttsService;
+    private CancellationTokenSource? _speakingCts;
+    private VoiceService? _nativeVoiceService;
     private bool _isMicActive = true;
     private bool _isReasoningActive = false;
     private bool _isInitializingControls = true;
@@ -26,6 +31,7 @@ public sealed partial class VoiceModePage : Page
     {
         _voiceService = CurrentApp.Services?.GetService(typeof(IVoiceModeDivisionService)) as IVoiceModeDivisionService
             ?? new VoiceModeDivisionService(CurrentApp.DivisionManager);
+        _ttsService = new TextToSpeechService(new AppLogger(), CurrentApp.Settings);
 
         _voiceService.LogMessageAppended += (s, msg) => AppendLog(msg);
         _voiceService.OutputReceived += (s, msg) => HandleRuntimeOutput(msg);
@@ -56,6 +62,69 @@ public sealed partial class VoiceModePage : Page
 
             await _voiceService.EnsureRuntimeStartedAsync();
             AppendLog("[SPARK Voice Mode] Runtime connected. Division capability guard active.");
+
+            // Initialize and wire real native microphone and Whisper STT pipeline
+            try
+            {
+                _nativeVoiceService = CurrentApp.VoiceServiceInstance ?? new VoiceService(new AppLogger(), CurrentApp.Settings);
+                _nativeVoiceService.AudioLevelChanged += level =>
+                {
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (_isMicActive)
+                        {
+                            VoiceLevelBar.Value = Math.Clamp(level * 100f, 0f, 100f);
+                        }
+                    });
+                };
+                _nativeVoiceService.TranscriptionReceived += text =>
+                {
+                    DispatcherQueue.TryEnqueue(async () =>
+                    {
+                        if (!string.IsNullOrWhiteSpace(text) && _isMicActive)
+                        {
+                            // Barge-in: interrupt any active playback immediately
+                            _speakingCts?.Cancel();
+                            _ttsService.StopSpeaking();
+
+                            AppendLog($"[Real Microphone STT] \"{text}\"");
+                            LiveStateTitleText.Text = "THINKING...";
+                            LiveSubtitleText.Text = $"User: \"{text}\"";
+
+                            if (_isWebViewReady && VisualizerWebView?.CoreWebView2 != null)
+                            {
+                                try { await VisualizerWebView.CoreWebView2.ExecuteScriptAsync("window.setVoiceState('THINKING');"); } catch { }
+                            }
+
+                            var res = await _voiceService.VoiceInteractAsync(text);
+                            var reply = res.Result ?? (res.Success ? "Operational action completed." : "Could not complete operation.");
+                            AppendLog($"[Response] {reply}");
+
+                            _ = PlayVoiceResponseAsync(reply);
+                        }
+                    });
+                };
+                _nativeVoiceService.SpeakingChanged += isSpeaking =>
+                {
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (isSpeaking)
+                        {
+                            LiveStateTitleText.Text = "SPEAKING...";
+                        }
+                        else if (_isMicActive)
+                        {
+                            LiveStateTitleText.Text = "LISTENING...";
+                            LiveSubtitleText.Text = "I'm listening, Sir...";
+                        }
+                    });
+                };
+                AppendLog("[Audio Pipeline] Native microphone capture & Whisper STT pipeline connected.");
+            }
+            catch (Exception ex)
+            {
+                AppendLog($"[Audio Pipeline Init Note] {ex.Message}");
+            }
 
             // Initial visual mode from service
             SelectComboTag(VisualModeCombo, _voiceService.CurrentVisualMode);
@@ -143,17 +212,14 @@ public sealed partial class VoiceModePage : Page
                     if (st == "SPEAKING")
                     {
                         LiveSubtitleText.Text = "Audio response playing...";
-                        VoiceLevelBar.Value = 75;
                     }
                     else if (st == "THINKING")
                     {
                         LiveSubtitleText.Text = "Let me process that, Sir...";
-                        VoiceLevelBar.Value = 25;
                     }
                     else
                     {
                         LiveSubtitleText.Text = "I'm listening, Sir...";
-                        VoiceLevelBar.Value = 45;
                     }
 
                     if (_isWebViewReady && VisualizerWebView?.CoreWebView2 != null)
@@ -256,14 +322,36 @@ public sealed partial class VoiceModePage : Page
         }
     }
 
-    private void OnMicToggleClicked(object sender, RoutedEventArgs e)
+    private async void OnMicToggleClicked(object sender, RoutedEventArgs e)
     {
         _isMicActive = !_isMicActive;
         MicStatusText.Text = _isMicActive ? "Mic: Ready" : "Mic: Muted";
         MicIcon.Glyph = _isMicActive ? "\uE720" : "\uE74F";
-        LiveStateTitleText.Text = _isMicActive ? "LISTENING..." : "SLEEPING...";
-        LiveSubtitleText.Text = _isMicActive ? "I'm listening, Sir..." : "SPARK is asleep. Say 'Hey Spark' to wake.";
+        LiveStateTitleText.Text = _isMicActive ? "LISTENING..." : "MUTED";
+        LiveSubtitleText.Text = _isMicActive ? "I'm listening, Sir..." : "Microphone input paused.";
+        VoiceLevelBar.Value = 0;
         AppendLog($"[Audio] Microphone status: {(_isMicActive ? "Active" : "Muted")}");
+
+        if (_nativeVoiceService != null)
+        {
+            try
+            {
+                if (_isMicActive)
+                {
+                    await _nativeVoiceService.StartVoiceChatAsync();
+                    AppendLog("[Audio Pipeline] Live microphone listening started.");
+                }
+                else
+                {
+                    await _nativeVoiceService.StopAsync();
+                    AppendLog("[Audio Pipeline] Microphone capture stopped.");
+                }
+            }
+            catch (Exception ex)
+            {
+                AppendLog($"[Audio Pipeline Error] {ex.Message}");
+            }
+        }
     }
 
     // ── Group 1: Voice Intelligence ─────────────────────────────────────────
@@ -276,11 +364,26 @@ public sealed partial class VoiceModePage : Page
 
     private async void OnInterruptVoiceClicked(object sender, RoutedEventArgs e)
     {
-        AppendLog("[Group 1 - Voice] Requesting audio response interruption...");
+        AppendLog("[Voice Engine] Requesting speech and processing cancellation...");
+        _speakingCts?.Cancel();
+        _ttsService.StopSpeaking();
+        if (_nativeVoiceService != null)
+        {
+            try
+            {
+                await _nativeVoiceService.StopAsync();
+            }
+            catch { }
+        }
         var res = await _voiceService.InterruptVoiceAsync();
-        LiveStateTitleText.Text = "LISTENING...";
-        LiveSubtitleText.Text = "I'm listening, Sir...";
-        AppendLog($"[Group 1 - Voice] Interruption result: success={res.Success}");
+        LiveStateTitleText.Text = _isMicActive ? "LISTENING..." : "READY";
+        LiveSubtitleText.Text = _isMicActive ? "I'm listening, Sir..." : "SPARK Voice ready.";
+        VoiceLevelBar.Value = 0;
+        if (_isWebViewReady && VisualizerWebView?.CoreWebView2 != null)
+        {
+            try { await VisualizerWebView.CoreWebView2.ExecuteScriptAsync($"window.setVoiceState('{(_isMicActive ? "LISTENING" : "READY")}');"); } catch { }
+        }
+        AppendLog($"[Voice Engine] Interruption complete: success={res.Success}");
     }
 
     // ── Group 2: Visual Awareness ───────────────────────────────────────────
@@ -374,8 +477,17 @@ public sealed partial class VoiceModePage : Page
         CommandInputTextBox.Text = string.Empty;
         AppendLog($"[Prompt] {cmd}");
 
+        // Barge-in: stop any prior speech
+        _speakingCts?.Cancel();
+        _ttsService.StopSpeaking();
+
         LiveStateTitleText.Text = "THINKING...";
         LiveSubtitleText.Text = "Let me process that, Sir...";
+
+        if (_isWebViewReady && VisualizerWebView?.CoreWebView2 != null)
+        {
+            try { await VisualizerWebView.CoreWebView2.ExecuteScriptAsync("window.setVoiceState('THINKING');"); } catch { }
+        }
 
         VoiceModeCommandResult res;
         var lower = cmd.ToLowerInvariant();
@@ -403,9 +515,65 @@ public sealed partial class VoiceModePage : Page
             res = await _voiceService.VoiceInteractAsync(cmd);
         }
 
-        LiveStateTitleText.Text = "SPEAKING...";
-        LiveSubtitleText.Text = res.Result ?? (res.Success ? "Operational action completed." : "Could not complete operation.");
-        AppendLog($"[Response] success={res.Success}, output={res.Result ?? res.Error}");
+        var reply = res.Result ?? (res.Success ? "Operational action completed." : "Could not complete operation.");
+        AppendLog($"[Response] success={res.Success}, output={reply}");
+
+        _ = PlayVoiceResponseAsync(reply);
+    }
+
+    private async Task PlayVoiceResponseAsync(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+
+        // Clean markdown formatting for clear spoken output
+        var cleanText = System.Text.RegularExpressions.Regex.Replace(text, @"[*_#`\[\]]", " ").Trim();
+        if (string.IsNullOrWhiteSpace(cleanText)) cleanText = text;
+
+        _speakingCts?.Cancel();
+        _speakingCts?.Dispose();
+        _speakingCts = new CancellationTokenSource();
+        var ct = _speakingCts.Token;
+
+        try
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                LiveStateTitleText.Text = "SPEAKING...";
+                LiveSubtitleText.Text = text;
+            });
+
+            if (_isWebViewReady && VisualizerWebView?.CoreWebView2 != null)
+            {
+                try { await VisualizerWebView.CoreWebView2.ExecuteScriptAsync("window.setVoiceState('SPEAKING');"); } catch { }
+            }
+
+            await _ttsService.SpeakAsync(new OpenClaw.Shared.Capabilities.TtsSpeakArgs
+            {
+                Text = cleanText,
+                Interrupt = true
+            }, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            AppendLog($"[TTS Playback Note] {ex.Message}");
+        }
+        finally
+        {
+            if (!ct.IsCancellationRequested)
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    LiveStateTitleText.Text = _isMicActive ? "LISTENING..." : "READY";
+                    LiveSubtitleText.Text = _isMicActive ? "I'm listening, Sir..." : "SPARK Voice ready.";
+                });
+
+                if (_isWebViewReady && VisualizerWebView?.CoreWebView2 != null)
+                {
+                    try { await VisualizerWebView.CoreWebView2.ExecuteScriptAsync($"window.setVoiceState('{(_isMicActive ? "LISTENING" : "READY")}');"); } catch { }
+                }
+            }
+        }
     }
 
     private void OnVoiceSettingsClicked(object sender, RoutedEventArgs e)
@@ -420,6 +588,20 @@ public sealed partial class VoiceModePage : Page
         {
             OnSendCommandClicked(sender, e);
             e.Handled = true;
+        }
+    }
+
+    public void Activate(object? parameter)
+    {
+    }
+
+    public void Deactivate()
+    {
+        _speakingCts?.Cancel();
+        _ttsService.StopSpeaking();
+        if (_nativeVoiceService != null && _isMicActive)
+        {
+            _ = _nativeVoiceService.StopVoiceChatAsync();
         }
     }
 }

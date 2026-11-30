@@ -28,8 +28,8 @@
                          IsOpen="True"
                          IsClosable="False"
                          Severity="Informational"
-                         Title="Runtime Ready"
-                         Message="Laya decision engine is operational."/>
+                         Title="Deterministic Keyword Heuristic Active"
+                         Message="ONNX neural runtime is not installed. SPARK decision intelligence is safely operating via deterministic System 1 heuristic classification."/>
 
                 <!-- Master Enable Switch Card -->
                 <toolkit:SettingsCard AutomationProperties.AutomationId="DecisionIntelligenceEnableCard">
@@ -44,7 +44,7 @@
                     </toolkit:SettingsCard.Header>
                     <toolkit:SettingsCard.Content>
                         <ToggleSwitch x:Name="MasterToggle"
-                                      IsOn="True"
+                                      IsOn="False"
                                       Toggled="OnMasterToggleToggled"
                                       AutomationProperties.Name="Enable Decision Intelligence"/>
                     </toolkit:SettingsCard.Content>
@@ -121,10 +121,10 @@
                         </Grid>
 
                         <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="16" Margin="0,8,0,0">
-                            <Ellipse x:Name="StatusDot" Width="12" Height="12" VerticalAlignment="Center" Fill="{ThemeResource SystemFillColorSuccessBrush}"/>
+                            <Ellipse x:Name="StatusDot" Width="12" Height="12" VerticalAlignment="Center" Fill="{ThemeResource SystemFillColorNeutralBrush}"/>
                             <StackPanel Grid.Column="1" Spacing="2">
-                                <TextBlock x:Name="RuntimeStatusText" Text="Status: Enabled &amp; Operational (v1.0.0-verified)" Style="{StaticResource BodyStrongTextBlockStyle}"/>
-                                <TextBlock x:Name="ModelDetailsText" Text="Active Weights: convaiinnovations/laya (Verified SHA-256 Checksum)" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                <TextBlock x:Name="RuntimeStatusText" Text="ONNX Neural Runtime: Not Installed (Using Deterministic Keyword Heuristic)" Style="{StaticResource BodyStrongTextBlockStyle}"/>
+                                <TextBlock x:Name="ModelDetailsText" Text="Model Weights: Not Installed (Operating in Local Deterministic Heuristic Mode)" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                             </StackPanel>
                             <ProgressRing x:Name="OperationProgressRing" Grid.Column="2" Width="20" Height="20" IsActive="False" Visibility="Collapsed"/>
                         </Grid>

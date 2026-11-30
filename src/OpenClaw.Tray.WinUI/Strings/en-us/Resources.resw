@@ -9998,4 +9998,13 @@ Removing it anyway discards any uncommitted changes in the worktree. This can't 
   <data name="Chat_Panel_ResizeHelp" xml:space="preserve"><value>Use Left and Right arrow keys to resize. Home selects the minimum width; End selects the maximum width.</value></data>
   <data name="Chat_Panel_Back" xml:space="preserve"><value>Back to conversation</value></data>
   <data name="Chat_Panel_Show" xml:space="preserve"><value>Show details</value></data>
+  <data name="HubWindow_NavWork.Content" xml:space="preserve"><value>Work Division</value></data>
+  <data name="HubWindow_NavStudy.Content" xml:space="preserve"><value>Study Division</value></data>
+  <data name="HubWindow_NavCreative.Content" xml:space="preserve"><value>Creative Division</value></data>
+  <data name="HubWindow_NavVoiceMode.Content" xml:space="preserve"><value>Voice Mode Division</value></data>
+  <data name="HubWindow_NavVoice.Content" xml:space="preserve"><value>Voice Settings</value></data>
+  <data name="HubWindow_NavVoiceModeSettings.Content" xml:space="preserve"><value>Voice Mode Settings</value></data>
+  <data name="HubWindow_NavSandbox.Content" xml:space="preserve"><value>Sandbox</value></data>
+  <data name="Inbox_AskOpenClaw.Content" xml:space="preserve"><value>Ask OpenClaw</value></data>
+  <data name="V2_Progress_Stage_InstallingOpenClaw" xml:space="preserve"><value>Installing OpenClaw</value></data>
 </root>

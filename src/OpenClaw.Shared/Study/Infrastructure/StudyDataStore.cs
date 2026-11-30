@@ -7,6 +7,8 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Data.Sqlite;
+using OpenClaw.Shared.Data;
 using OpenClaw.Shared.Study.Contracts;
 using OpenClaw.Shared.Study.Domain;
 
@@ -26,12 +28,14 @@ public sealed class StudyDataStore : IStudyDataStore
     };
 
     private readonly string _baseStoragePath;
+    private readonly ISparkDatabaseService? _databaseService;
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _userLocks = new(StringComparer.OrdinalIgnoreCase);
 
     public string SchemaVersion => "1.3.0";
 
-    public StudyDataStore(string? baseStoragePath = null)
+    public StudyDataStore(string? baseStoragePath = null, ISparkDatabaseService? databaseService = null)
     {
+        _databaseService = databaseService;
         if (!string.IsNullOrWhiteSpace(baseStoragePath))
         {
             _baseStoragePath = baseStoragePath;
@@ -76,6 +80,9 @@ public sealed class StudyDataStore : IStudyDataStore
     private string GetResearchEvidencePath(string userId) => Path.Combine(GetUserDirectory(userId), "research_evidence.json");
     private string GetResearchCitationsPath(string userId) => Path.Combine(GetUserDirectory(userId), "research_citations.json");
     private string GetProcessingJobsPath(string userId) => Path.Combine(GetUserDirectory(userId), "processing_jobs.json");
+    private string GetNotebooksPath(string userId) => Path.Combine(GetUserDirectory(userId), "notebooks.json");
+    private string GetNotebookNotesPath(string userId) => Path.Combine(GetUserDirectory(userId), "notebook_notes.json");
+    private string GetStudioArtifactsPath(string userId) => Path.Combine(GetUserDirectory(userId), "studio_artifacts.json");
 
     public async Task InitializeAsync(CancellationToken ct = default)
     {
@@ -806,6 +813,7 @@ public sealed class StudyDataStore : IStudyDataStore
     public async Task SaveDocumentChunksAsync(string documentId, IEnumerable<DocumentChunk> chunks, string userId = "default", CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(chunks);
+        var chunkList = chunks.ToList();
         var gate = GetUserGate(userId);
         await gate.WaitAsync(ct);
         try
@@ -813,8 +821,66 @@ public sealed class StudyDataStore : IStudyDataStore
             var filePath = GetDocumentChunksPath(userId);
             var list = (await ReadCollectionAsync<DocumentChunk>(filePath, ct)).ToList();
             list.RemoveAll(c => string.Equals(c.DocumentId, documentId, StringComparison.OrdinalIgnoreCase));
-            list.AddRange(chunks);
+            list.AddRange(chunkList);
             await WriteCollectionAtomicAsync(filePath, list, ct);
+
+            // Sync to SQLite study_chunks and study_chunks_fts
+            if (_databaseService != null)
+            {
+                try
+                {
+                    using var conn = await _databaseService.OpenConnectionAsync(ct);
+                    using var tx = conn.BeginTransaction();
+
+                    using (var delCmd = conn.CreateCommand())
+                    {
+                        delCmd.Transaction = tx;
+                        delCmd.CommandText = "DELETE FROM study_chunks WHERE document_id = @docId AND user_id = @userId; DELETE FROM study_chunks_fts WHERE document_id = @docId AND user_id = @userId;";
+                        delCmd.Parameters.AddWithValue("@docId", documentId);
+                        delCmd.Parameters.AddWithValue("@userId", userId);
+                        await delCmd.ExecuteNonQueryAsync(ct);
+                    }
+
+                    foreach (var chunk in chunkList)
+                    {
+                        using var insCmd = conn.CreateCommand();
+                        insCmd.Transaction = tx;
+                        insCmd.CommandText = @"
+                            INSERT INTO study_chunks (id, document_id, collection_id, user_id, chunk_index, page_number, section_title, content, char_start, char_end, keywords_json, embedding, created_utc)
+                            VALUES (@id, @docId, @colId, @userId, @chunkIndex, @pageNumber, @secTitle, @content, @charStart, @charEnd, @keywords, @embedding, @created);
+                            INSERT INTO study_chunks_fts (id, document_id, user_id, content, section_title)
+                            VALUES (@id, @docId, @userId, @content, @secTitle);
+                        ";
+                        insCmd.Parameters.AddWithValue("@id", chunk.Id);
+                        insCmd.Parameters.AddWithValue("@docId", chunk.DocumentId);
+                        insCmd.Parameters.AddWithValue("@colId", DBNull.Value);
+                        insCmd.Parameters.AddWithValue("@userId", userId);
+                        insCmd.Parameters.AddWithValue("@chunkIndex", chunk.ChunkIndex);
+                        insCmd.Parameters.AddWithValue("@pageNumber", chunk.PageNumber);
+                        insCmd.Parameters.AddWithValue("@secTitle", (object?)chunk.SectionTitle ?? DBNull.Value);
+                        insCmd.Parameters.AddWithValue("@content", chunk.Content);
+                        insCmd.Parameters.AddWithValue("@charStart", chunk.CharStart);
+                        insCmd.Parameters.AddWithValue("@charEnd", chunk.CharEnd);
+                        insCmd.Parameters.AddWithValue("@keywords", JsonSerializer.Serialize(chunk.Keywords));
+
+                        byte[]? embBytes = null;
+                        if (chunk.Embedding is { Length: > 0 })
+                        {
+                            embBytes = new byte[chunk.Embedding.Length * sizeof(float)];
+                            Buffer.BlockCopy(chunk.Embedding, 0, embBytes, 0, embBytes.Length);
+                        }
+                        insCmd.Parameters.AddWithValue("@embedding", (object?)embBytes ?? DBNull.Value);
+                        insCmd.Parameters.AddWithValue("@created", DateTime.UtcNow.ToString("o"));
+                        await insCmd.ExecuteNonQueryAsync(ct);
+                    }
+
+                    tx.Commit();
+                }
+                catch (Exception)
+                {
+                    // Degrade gracefully if SQLite sync encounters an error
+                }
+            }
         }
         finally
         {
@@ -834,9 +900,23 @@ public sealed class StudyDataStore : IStudyDataStore
             if (removed > 0)
             {
                 await WriteCollectionAtomicAsync(filePath, list, ct);
-                return true;
             }
-            return false;
+
+            if (_databaseService != null)
+            {
+                try
+                {
+                    using var conn = await _databaseService.OpenConnectionAsync(ct);
+                    using var delCmd = conn.CreateCommand();
+                    delCmd.CommandText = "DELETE FROM study_chunks WHERE document_id = @docId AND user_id = @userId; DELETE FROM study_chunks_fts WHERE document_id = @docId AND user_id = @userId;";
+                    delCmd.Parameters.AddWithValue("@docId", documentId);
+                    delCmd.Parameters.AddWithValue("@userId", userId);
+                    await delCmd.ExecuteNonQueryAsync(ct);
+                }
+                catch { }
+            }
+
+            return removed > 0;
         }
         finally
         {
@@ -1173,6 +1253,227 @@ public sealed class StudyDataStore : IStudyDataStore
                 list.Add(job);
             }
             await WriteCollectionAtomicAsync(filePath, list, ct);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public async Task<IReadOnlyList<StudyNotebook>> ListNotebooksAsync(string userId = "default", CancellationToken ct = default)
+    {
+        var gate = GetUserGate(userId);
+        await gate.WaitAsync(ct);
+        try
+        {
+            var filePath = GetNotebooksPath(userId);
+            return await ReadCollectionAsync<StudyNotebook>(filePath, ct);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public async Task<StudyNotebook?> GetNotebookAsync(string notebookId, string userId = "default", CancellationToken ct = default)
+    {
+        var notebooks = await ListNotebooksAsync(userId, ct);
+        return notebooks.FirstOrDefault(n => string.Equals(n.Id, notebookId, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public async Task<StudyNotebook> SaveNotebookAsync(StudyNotebook notebook, string userId = "default", CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(notebook);
+        var gate = GetUserGate(userId);
+        await gate.WaitAsync(ct);
+        try
+        {
+            var filePath = GetNotebooksPath(userId);
+            var list = (await ReadCollectionAsync<StudyNotebook>(filePath, ct)).ToList();
+            var index = list.FindIndex(n => string.Equals(n.Id, notebook.Id, StringComparison.OrdinalIgnoreCase));
+            notebook.UpdatedAtUtc = DateTime.UtcNow;
+            if (index >= 0)
+            {
+                list[index] = notebook;
+            }
+            else
+            {
+                list.Add(notebook);
+            }
+            await WriteCollectionAtomicAsync(filePath, list, ct);
+            return notebook;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public async Task<bool> DeleteNotebookAsync(string notebookId, string userId = "default", CancellationToken ct = default)
+    {
+        var gate = GetUserGate(userId);
+        await gate.WaitAsync(ct);
+        try
+        {
+            var filePath = GetNotebooksPath(userId);
+            var list = (await ReadCollectionAsync<StudyNotebook>(filePath, ct)).ToList();
+            var removed = list.RemoveAll(n => string.Equals(n.Id, notebookId, StringComparison.OrdinalIgnoreCase)) > 0;
+            if (removed)
+            {
+                await WriteCollectionAtomicAsync(filePath, list, ct);
+            }
+            return removed;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public async Task<IReadOnlyList<StudyNotebookNote>> ListNotebookNotesAsync(string notebookId, string userId = "default", CancellationToken ct = default)
+    {
+        var gate = GetUserGate(userId);
+        await gate.WaitAsync(ct);
+        try
+        {
+            var filePath = GetNotebookNotesPath(userId);
+            var notes = await ReadCollectionAsync<StudyNotebookNote>(filePath, ct);
+            if (string.IsNullOrEmpty(notebookId)) return notes;
+            return notes.Where(n => string.Equals(n.NotebookId, notebookId, StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public async Task<StudyNotebookNote?> GetNotebookNoteAsync(string noteId, string userId = "default", CancellationToken ct = default)
+    {
+        var notes = await ListNotebookNotesAsync(string.Empty, userId, ct);
+        return notes.FirstOrDefault(n => string.Equals(n.Id, noteId, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public async Task<StudyNotebookNote> SaveNotebookNoteAsync(StudyNotebookNote note, string userId = "default", CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(note);
+        var gate = GetUserGate(userId);
+        await gate.WaitAsync(ct);
+        try
+        {
+            var filePath = GetNotebookNotesPath(userId);
+            var list = (await ReadCollectionAsync<StudyNotebookNote>(filePath, ct)).ToList();
+            var index = list.FindIndex(n => string.Equals(n.Id, note.Id, StringComparison.OrdinalIgnoreCase));
+            note.UpdatedAtUtc = DateTime.UtcNow;
+            if (index >= 0)
+            {
+                list[index] = note;
+            }
+            else
+            {
+                list.Add(note);
+            }
+            await WriteCollectionAtomicAsync(filePath, list, ct);
+            return note;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public async Task<bool> DeleteNotebookNoteAsync(string noteId, string userId = "default", CancellationToken ct = default)
+    {
+        var gate = GetUserGate(userId);
+        await gate.WaitAsync(ct);
+        try
+        {
+            var filePath = GetNotebookNotesPath(userId);
+            var list = (await ReadCollectionAsync<StudyNotebookNote>(filePath, ct)).ToList();
+            var removed = list.RemoveAll(n => string.Equals(n.Id, noteId, StringComparison.OrdinalIgnoreCase)) > 0;
+            if (removed)
+            {
+                await WriteCollectionAtomicAsync(filePath, list, ct);
+            }
+            return removed;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public async Task<IReadOnlyList<StudioArtifact>> ListStudioArtifactsAsync(string notebookId, StudioArtifactKind? kind = null, string userId = "default", CancellationToken ct = default)
+    {
+        var gate = GetUserGate(userId);
+        await gate.WaitAsync(ct);
+        try
+        {
+            var filePath = GetStudioArtifactsPath(userId);
+            var artifacts = await ReadCollectionAsync<StudioArtifact>(filePath, ct);
+            var query = artifacts.AsEnumerable();
+            if (!string.IsNullOrEmpty(notebookId))
+            {
+                query = query.Where(a => string.Equals(a.NotebookId, notebookId, StringComparison.OrdinalIgnoreCase));
+            }
+            if (kind.HasValue)
+            {
+                query = query.Where(a => a.Kind == kind.Value);
+            }
+            return query.OrderByDescending(a => a.CreatedAtUtc).ToList();
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public async Task<StudioArtifact?> GetStudioArtifactAsync(string artifactId, string userId = "default", CancellationToken ct = default)
+    {
+        var artifacts = await ListStudioArtifactsAsync(string.Empty, null, userId, ct);
+        return artifacts.FirstOrDefault(a => string.Equals(a.Id, artifactId, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public async Task<StudioArtifact> SaveStudioArtifactAsync(StudioArtifact artifact, string userId = "default", CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(artifact);
+        var gate = GetUserGate(userId);
+        await gate.WaitAsync(ct);
+        try
+        {
+            var filePath = GetStudioArtifactsPath(userId);
+            var list = (await ReadCollectionAsync<StudioArtifact>(filePath, ct)).ToList();
+            var index = list.FindIndex(a => string.Equals(a.Id, artifact.Id, StringComparison.OrdinalIgnoreCase));
+            if (index >= 0)
+            {
+                list[index] = artifact;
+            }
+            else
+            {
+                list.Add(artifact);
+            }
+            await WriteCollectionAtomicAsync(filePath, list, ct);
+            return artifact;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public async Task<bool> DeleteStudioArtifactAsync(string artifactId, string userId = "default", CancellationToken ct = default)
+    {
+        var gate = GetUserGate(userId);
+        await gate.WaitAsync(ct);
+        try
+        {
+            var filePath = GetStudioArtifactsPath(userId);
+            var list = (await ReadCollectionAsync<StudioArtifact>(filePath, ct)).ToList();
+            var removed = list.RemoveAll(a => string.Equals(a.Id, artifactId, StringComparison.OrdinalIgnoreCase)) > 0;
+            if (removed)
+            {
+                await WriteCollectionAtomicAsync(filePath, list, ct);
+            }
+            return removed;
         }
         finally
         {

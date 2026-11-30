@@ -18,12 +18,13 @@ using OpenClaw.Shared.Coding.Models;
 using OpenClaw.Shared.Coding.Permissions;
 using OpenClaw.Shared.Coding.ReverseEngineering;
 using OpenClaw.Shared.Commands;
+using OpenClawTray.Presentation;
 using Windows.Storage.Pickers;
 using WinRT.Interop;
 
 namespace OpenClawTray.Pages;
 
-public sealed partial class CodingPage : Page
+public sealed partial class CodingPage : Page, INavigationAware
 {
     private static App CurrentApp => (App)Microsoft.UI.Xaml.Application.Current!;
     private readonly ICodingDivisionService _codingService;
@@ -32,13 +33,18 @@ public sealed partial class CodingPage : Page
     private SecurityFinding? _selectedFinding;
     private CancellationTokenSource? _activeTaskCts;
     private bool _workspaceInitialized;
+    private OpenClaw.Shared.Coding.Terminal.CodingTerminalEngine? _subscribedTerminal;
+    private readonly List<string> _terminalHistory = new();
+    private int _terminalHistoryIndex = -1;
 
     public CodingPage()
     {
         InitializeComponent();
         NavigationCacheMode = Microsoft.UI.Xaml.Navigation.NavigationCacheMode.Required;
 
-        _codingService = new CodingDivisionService();
+        // Resolve shared service from DI container if available, maintaining cross-division coordination
+        _codingService = (CurrentApp.Services?.GetService(typeof(ICodingDivisionService)) as ICodingDivisionService)
+            ?? new CodingDivisionService();
         _codingService.ActivityChanged += OnActivityChanged;
         _codingService.PlanUpdated += OnPlanUpdated;
         _codingService.FileChanged += OnFileChanged;
@@ -51,6 +57,7 @@ public sealed partial class CodingPage : Page
 
         // Initialize CLI Harness Selector
         PopulateCliHarnesses();
+        _ = PopulateCodingModelsAsync();
 
         // Wire Cybersecurity Engine Events
         _codingService.AuditEngine.PhaseChanged += OnAuditPhaseChanged;
@@ -62,11 +69,35 @@ public sealed partial class CodingPage : Page
         Loaded += OnPageLoaded;
     }
 
+    private static string ResolveDefaultWorkspacePath()
+    {
+        string[] candidates =
+        [
+            @"C:\Users\PC\Documents\Spark\Spark-main",
+            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..")),
+            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..")),
+            @"C:\Intel\Spark\Spark-main",
+            Environment.CurrentDirectory
+        ];
+
+        foreach (var c in candidates)
+        {
+            if (Directory.Exists(c) && (File.Exists(Path.Combine(c, "OpenClaw.sln")) || Directory.Exists(Path.Combine(c, "src"))))
+            {
+                return c;
+            }
+        }
+
+        return Directory.Exists(@"C:\Users\PC\Documents\Spark\Spark-main")
+            ? @"C:\Users\PC\Documents\Spark\Spark-main"
+            : AppContext.BaseDirectory;
+    }
+
     private async void OnPageLoaded(object sender, RoutedEventArgs e)
     {
         if (_workspaceInitialized) return;
         _workspaceInitialized = true;
-        var defaultPath = @"C:\Intel\Spark\Spark-main";
+        var defaultPath = ResolveDefaultWorkspacePath();
         if (Directory.Exists(defaultPath))
         {
             await OpenWorkspaceInternalAsync(defaultPath);
@@ -170,6 +201,8 @@ public sealed partial class CodingPage : Page
             }
 
             AddSystemMessage($"Opened project: {analysis.ProjectName} ({analysis.BuildSystem}) with {analysis.TotalSourceFiles} source files.");
+            WireTerminalEvents();
+            PopulateRepoFiles(analysis.ProjectRoot);
         }
         catch (Exception ex)
         {
@@ -204,7 +237,7 @@ public sealed partial class CodingPage : Page
         }
         catch
         {
-            var fallback = @"C:\Intel\Spark\Spark-main";
+            var fallback = ResolveDefaultWorkspacePath();
             if (Directory.Exists(fallback))
             {
                 await OpenWorkspaceInternalAsync(fallback);
@@ -348,47 +381,59 @@ public sealed partial class CodingPage : Page
 
         try
         {
-            var modelRouter = CurrentApp.Services?.GetService(typeof(OpenClaw.Shared.Inference.Routing.ISparkModelRouter)) as OpenClaw.Shared.Inference.Routing.ISparkModelRouter;
-            Func<string, Task<string>>? modelGenerator = null;
+            var selectedModelId = (CodingModelCombo?.SelectedItem as ComboBoxItem)?.Tag as string;
+            var inferenceEngine = CurrentApp.Services?.GetService(typeof(OpenClaw.Shared.Inference.ISparkInferenceEngine))
+                as OpenClaw.Shared.Inference.ISparkInferenceEngine;
 
-            if (modelRouter != null)
+            if (inferenceEngine != null)
             {
-                modelGenerator = async (taskPrompt) =>
-                {
-                    try
-                    {
-                        var req = new OpenClaw.Shared.Inference.Routing.SparkRoutingRequest
-                        {
-                            TaskCategory = OpenClaw.Shared.Inference.Routing.SparkTaskCategory.Coding,
-                            PrivacyMode = OpenClaw.Shared.Inference.Routing.SparkModelPrivacyMode.PreferLocal,
-                            ContainsSensitiveLocalData = false
-                        };
-                        var invoker = new Func<OpenClaw.Shared.Inference.Routing.SparkModelDescriptor, CancellationToken, Task<string>>(
-                            async (desc, cancelToken) =>
-                            {
-                                using var ollama = new OpenClaw.Shared.Inference.OllamaInferenceBackend();
-                                var chatRes = await ollama.ChatAsync(new OpenClaw.Shared.Inference.LocalInferenceChatRequest(
-                                    Model: desc.ModelId ?? "qwen2.5-coder:7b",
-                                    Prompt: taskPrompt,
-                                    System: "You are an autonomous senior software engineer. When writing, fixing, or modifying code, clearly specify the file path with a header (e.g. '### path/to/file.ext') followed by the markdown code block containing the complete code. Provide robust, production-ready code.",
-                                    Temperature: 0.2,
-                                    MaxTokens: 2048,
-                                    TimeoutMs: 60000
-                                ), cancelToken);
-                                return chatRes.Response ?? "No completion output generated.";
-                            });
-
-                        var result = await modelRouter.ExecuteWithFallbackAsync(req, invoker, _activeTaskCts?.Token ?? default);
-                        return result.Content ?? "Task step completed successfully.";
-                    }
-                    catch (Exception ex)
-                    {
-                        return $"[Inference Failed: {ex.Message}. Verify Ollama is running at http://127.0.0.1:11434 with a downloaded model.]";
-                    }
-                };
+                await _codingService.SendAgenticPromptAsync(prompt, inferenceEngine, selectedModelId, _activeTaskCts.Token);
             }
+            else
+            {
+                var modelRouter = CurrentApp.Services?.GetService(typeof(OpenClaw.Shared.Inference.Routing.ISparkModelRouter))
+                    as OpenClaw.Shared.Inference.Routing.ISparkModelRouter;
+                Func<string, Task<string>>? modelGenerator = null;
 
-            await _codingService.SendPromptAsync(prompt, modelGenerator: modelGenerator, ct: _activeTaskCts.Token);
+                if (modelRouter != null)
+                {
+                    modelGenerator = async (taskPrompt) =>
+                    {
+                        try
+                        {
+                            var req = new OpenClaw.Shared.Inference.Routing.SparkRoutingRequest
+                            {
+                                TaskCategory = OpenClaw.Shared.Inference.Routing.SparkTaskCategory.Coding,
+                                PrivacyMode = OpenClaw.Shared.Inference.Routing.SparkModelPrivacyMode.PreferLocal,
+                                ContainsSensitiveLocalData = false
+                            };
+                            var invoker = new Func<OpenClaw.Shared.Inference.Routing.SparkModelDescriptor, CancellationToken, Task<string>>(
+                                async (desc, cancelToken) =>
+                                {
+                                    using var ollama = new OpenClaw.Shared.Inference.OllamaInferenceBackend();
+                                    var chatRes = await ollama.ChatAsync(new OpenClaw.Shared.Inference.LocalInferenceChatRequest(
+                                        Model: selectedModelId ?? desc.ModelId ?? "qwen2.5-coder:7b",
+                                        Prompt: taskPrompt,
+                                        System: "You are an autonomous senior software engineer. Provide verified, production-ready code.",
+                                        Temperature: 0.2,
+                                        MaxTokens: 2048,
+                                        TimeoutMs: 60000
+                                    ), cancelToken);
+                                    return chatRes.Response ?? "No completion output generated.";
+                                });
+
+                            var result = await modelRouter.ExecuteWithFallbackAsync(req, invoker, _activeTaskCts?.Token ?? default);
+                            return result.Content ?? "Task step completed successfully.";
+                        }
+                        catch (Exception ex)
+                        {
+                            return $"[Inference Failed: {ex.Message}. Verify Ollama or cloud provider credentials in Settings.]";
+                        }
+                    };
+                }
+
+                await _codingService.SendPromptAsync(prompt, modelGenerator: modelGenerator, ct: _activeTaskCts.Token);
+            }
         }
         catch (Exception ex)
         {
@@ -1187,28 +1232,232 @@ public sealed partial class CodingPage : Page
         _pendingApprovalTcs?.TrySetResult((false, false));
     }
 
+    private async Task PopulateCodingModelsAsync()
+    {
+        try
+        {
+            if (CodingModelCombo == null) return;
+            CodingModelCombo.Items.Clear();
+            CodingModelCombo.Items.Add(new ComboBoxItem { Content = "Auto (Coding Router)", Tag = null });
+
+            var inferenceEngine = CurrentApp.Services?.GetService(typeof(OpenClaw.Shared.Inference.ISparkInferenceEngine))
+                as OpenClaw.Shared.Inference.ISparkInferenceEngine;
+            if (inferenceEngine != null)
+            {
+                var models = await inferenceEngine.DiscoverAvailableModelsAsync();
+                foreach (var m in models)
+                {
+                    CodingModelCombo.Items.Add(new ComboBoxItem
+                    {
+                        Content = $"{m.DisplayName} ({m.Provider})",
+                        Tag = m.ModelId
+                    });
+                }
+            }
+            CodingModelCombo.SelectedIndex = 0;
+        }
+        catch { }
+    }
+
+    private void WireTerminalEvents()
+    {
+        if (_subscribedTerminal != null)
+        {
+            _subscribedTerminal.OutputLineReceived -= OnTerminalStreamingLine;
+        }
+        _subscribedTerminal = _codingService.Terminal;
+        if (_subscribedTerminal != null)
+        {
+            _subscribedTerminal.OutputLineReceived += OnTerminalStreamingLine;
+            TerminalCwdText.Text = $"cwd: {_subscribedTerminal.CurrentWorkingDirectory}";
+        }
+        else if (!string.IsNullOrEmpty(_codingService.CurrentWorkspaceRoot))
+        {
+            TerminalCwdText.Text = $"cwd: {_codingService.CurrentWorkspaceRoot}";
+        }
+    }
+
+    private void OnTerminalStreamingLine(string line, bool isError)
+    {
+        AppendTerminal((isError ? "[stderr] " : string.Empty) + line + "\n");
+    }
+
+    private void PopulateRepoFiles(string root)
+    {
+        try
+        {
+            if (RepoFilesPanel == null || !Directory.Exists(root)) return;
+            RepoFilesPanel.Children.Clear();
+            var ignored = new[] { "\\.git\\", "/.git/", "\\bin\\", "/bin/", "\\obj\\", "/obj/", "\\node_modules\\", "/node_modules/" };
+            var files = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+                .Where(f => !ignored.Any(ig => f.Contains(ig, StringComparison.OrdinalIgnoreCase)))
+                .Take(120)
+                .ToList();
+
+            RepoFilesHeader.Text = $"Repository Files ({files.Count}{(files.Count == 120 ? "+" : "")})";
+            foreach (var fullPath in files)
+            {
+                var rel = Path.GetRelativePath(root, fullPath).Replace('\\', '/');
+                var btn = new Button
+                {
+                    Content = rel,
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Left,
+                    FontSize = 11,
+                    Padding = new Thickness(6, 3, 6, 3),
+                    Tag = fullPath
+                };
+                btn.Click += OnRepoFileClicked;
+                RepoFilesPanel.Children.Add(btn);
+            }
+        }
+        catch { }
+    }
+
+    private void OnRefreshRepoFilesClicked(object sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrEmpty(_codingService.CurrentWorkspaceRoot))
+        {
+            PopulateRepoFiles(_codingService.CurrentWorkspaceRoot);
+        }
+    }
+
+    private async void OnRepoFileClicked(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string fullPath || !File.Exists(fullPath)) return;
+        try
+        {
+            var rel = _codingService.CurrentWorkspaceRoot != null
+                ? Path.GetRelativePath(_codingService.CurrentWorkspaceRoot, fullPath).Replace('\\', '/')
+                : Path.GetFileName(fullPath);
+
+            var gitDiff = await _codingService.GetGitDiffAsync(filePath: rel);
+            if (!string.IsNullOrWhiteSpace(gitDiff))
+            {
+                DiffFileTitle.Text = $"{rel} (Working Diff)";
+                DiffStatsText.Text = "Uncommitted changes";
+                DiffViewerText.Text = gitDiff;
+            }
+            else
+            {
+                var lines = await File.ReadAllLinesAsync(fullPath);
+                var preview = string.Join("\n", lines.Take(300).Select((l, idx) => $"{idx + 1,4} | {l}"));
+                if (lines.Length > 300) preview += $"\n... [{lines.Length - 300} more lines]";
+                DiffFileTitle.Text = rel;
+                DiffStatsText.Text = $"{lines.Length} lines";
+                DiffViewerText.Text = preview;
+            }
+            RevertFileButton.Visibility = Visibility.Collapsed;
+            TabDiff.IsChecked = true;
+        }
+        catch (Exception ex)
+        {
+            AddSystemMessage($"Unable to preview file: {ex.Message}");
+        }
+    }
+
+    private async void OnRefreshGitDiffClicked(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var diff = await _codingService.GetGitDiffAsync();
+            var (modified, untracked, staged, _) = await _codingService.GetGitStatusAsync();
+            DiffFileTitle.Text = "Working Tree Git Diff";
+            DiffStatsText.Text = $"Modified: {modified.Count}, Untracked: {untracked.Count}, Staged: {staged.Count}";
+            DiffViewerText.Text = string.IsNullOrWhiteSpace(diff) ? "(Working tree has no unstaged git diff)" : diff;
+            RevertFileButton.Visibility = Visibility.Collapsed;
+            TabDiff.IsChecked = true;
+        }
+        catch (Exception ex)
+        {
+            DiffViewerText.Text = $"Git diff error: {ex.Message}";
+        }
+    }
+
     private async void OnTerminalRunClicked(object sender, RoutedEventArgs e)
     {
         var cmd = TerminalInputBox.Text.Trim();
         if (string.IsNullOrEmpty(cmd)) return;
 
         TerminalInputBox.Text = string.Empty;
+        _terminalHistory.Add(cmd);
+        _terminalHistoryIndex = _terminalHistory.Count;
         AppendTerminal($"$ {cmd}\n");
 
-        var res = await _codingService.CliEngine.ExecuteAsync(cmd);
-        AppendTerminal(res.StandardOutput);
-        if (!string.IsNullOrEmpty(res.StandardError))
+        var terminal = _codingService.Terminal;
+        if (terminal != null)
         {
-            AppendTerminal("\n[ERROR] " + res.StandardError);
+            if (_subscribedTerminal != terminal) WireTerminalEvents();
+            TerminalCancelButton.IsEnabled = true;
+            TerminalRunButton.IsEnabled = false;
+            try
+            {
+                var res = await terminal.ExecuteAsync(cmd);
+                // Built-in commands (like cd/pwd) don't fire process OutputDataReceived
+                if (string.Equals(cmd.Split(' ', 2)[0], "cd", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(cmd.Split(' ', 2)[0], "pwd", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!string.IsNullOrEmpty(res.StandardOutput)) AppendTerminal(res.StandardOutput + "\n");
+                    if (!string.IsNullOrEmpty(res.StandardError)) AppendTerminal("[stderr] " + res.StandardError + "\n");
+                }
+                TerminalCwdText.Text = $"cwd: {terminal.CurrentWorkingDirectory}";
+                AppendTerminal($"[Process exited with code {res.ExitCode} in {res.WallTimeSeconds:N2}s]\n");
+            }
+            catch (Exception ex)
+            {
+                AppendTerminal($"[Terminal Error] {ex.Message}\n");
+            }
+            finally
+            {
+                TerminalCancelButton.IsEnabled = false;
+                TerminalRunButton.IsEnabled = true;
+            }
         }
-        AppendTerminal($"\n[Process exited with code {res.ExitCode} in {res.WallTimeSeconds:N2}s]\n");
+        else
+        {
+            var res = await _codingService.CliEngine.ExecuteAsync(cmd);
+            AppendTerminal(res.StandardOutput);
+            if (!string.IsNullOrEmpty(res.StandardError))
+            {
+                AppendTerminal("\n[ERROR] " + res.StandardError);
+            }
+            AppendTerminal($"\n[Process exited with code {res.ExitCode} in {res.WallTimeSeconds:N2}s]\n");
+        }
+    }
+
+    private void OnTerminalCancelClicked(object sender, RoutedEventArgs e)
+    {
+        _codingService.Terminal?.CancelRunningProcess();
+        AppendTerminal("[Cancellation signal sent to running process]\n");
+    }
+
+    private void OnTerminalClearClicked(object sender, RoutedEventArgs e)
+    {
+        TerminalOutputText.Text = string.Empty;
     }
 
     private void OnTerminalInputKeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (e.Key == global::Windows.System.VirtualKey.Enter)
         {
+            e.Handled = true;
             OnTerminalRunClicked(sender, e);
+        }
+        else if (e.Key == global::Windows.System.VirtualKey.Up && _terminalHistory.Count > 0)
+        {
+            _terminalHistoryIndex = Math.Max(0, _terminalHistoryIndex - 1);
+            TerminalInputBox.Text = _terminalHistory[_terminalHistoryIndex];
+            TerminalInputBox.SelectionStart = TerminalInputBox.Text.Length;
+            e.Handled = true;
+        }
+        else if (e.Key == global::Windows.System.VirtualKey.Down && _terminalHistory.Count > 0)
+        {
+            _terminalHistoryIndex = Math.Min(_terminalHistory.Count, _terminalHistoryIndex + 1);
+            TerminalInputBox.Text = _terminalHistoryIndex < _terminalHistory.Count
+                ? _terminalHistory[_terminalHistoryIndex]
+                : string.Empty;
+            TerminalInputBox.SelectionStart = TerminalInputBox.Text.Length;
+            e.Handled = true;
         }
     }
 
@@ -1230,5 +1479,17 @@ public sealed partial class CodingPage : Page
             Content = content,
             Timestamp = DateTimeOffset.UtcNow
         });
+    }
+
+    public void Activate(object? parameter)
+    {
+        if (parameter is string repoPath && !string.IsNullOrWhiteSpace(repoPath) && Directory.Exists(repoPath))
+        {
+            _ = OpenWorkspaceInternalAsync(repoPath);
+        }
+    }
+
+    public void Deactivate()
+    {
     }
 }

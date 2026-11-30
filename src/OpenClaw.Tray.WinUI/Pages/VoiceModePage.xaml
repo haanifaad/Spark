@@ -27,9 +27,11 @@
         <Grid.RowDefinitions>
             <!-- Row 0: Top Header with SPARK identity, Model Switcher, Visual Mode Selector -->
             <RowDefinition Height="Auto"/>
-            <!-- Row 1: Workspace View (Voice UI vs Reasoning UI) -->
+            <!-- Row 1: Migration Notice Banner -->
+            <RowDefinition Height="Auto"/>
+            <!-- Row 2: Workspace View (Voice UI vs Reasoning UI) -->
             <RowDefinition Height="*"/>
-            <!-- Row 2: Bottom Command / Prompt Bar -->
+            <!-- Row 3: Bottom Command / Prompt Bar -->
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
@@ -44,7 +46,7 @@
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
 
-                <!-- Left: SPARK Voice Mode Identity with Mark LVII HUD styling -->
+                <!-- Left: SPARK Voice Mode Identity -->
                 <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
                     <Border Width="42" Height="42" CornerRadius="21" Background="#1A00D4FF" BorderBrush="{StaticResource HudCyanPrimary}" BorderThickness="1">
                         <FontIcon Glyph="&#xE720;" FontSize="18" Foreground="{StaticResource HudCyanPrimary}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -56,7 +58,7 @@
                                 <TextBlock Text="DIVISION 6 • HUD" FontSize="10" FontWeight="Bold" Foreground="{StaticResource HudCyanPrimary}"/>
                             </Border>
                         </StackPanel>
-                        <TextBlock Text="Arc Reactor &amp; 3D Face Avatar • Mark LVII Visual Engine • Guarded"
+                        <TextBlock Text="Arc Reactor &amp; Clean-Room Audio Visualizer • SPARK Voice Division • Guarded"
                                    FontSize="11" Foreground="{StaticResource HudTextSubtle}"/>
                     </StackPanel>
                 </StackPanel>
@@ -126,8 +128,17 @@
             </Grid>
         </Border>
 
-        <!-- ═══════════════ Row 1: Main Content ═══════════════ -->
-        <Grid Grid.Row="1">
+        <!-- ═══════════════ Row 1: Active Telemetry Banner ═══════════════ -->
+        <InfoBar Grid.Row="1"
+                 x:Name="VoiceStatusBar"
+                 IsOpen="True"
+                 Severity="Success"
+                 IsClosable="True"
+                 Title="SPARK Voice Intelligence Active"
+                 Message="Multi-Modal Neural Voice Engine Online • Whisper STT • Multi-Provider Neural TTS • Real-Time AI Inference Connected" />
+
+        <!-- ═══════════════ Row 2: Main Content ═══════════════ -->
+        <Grid Grid.Row="2">
             <!-- ── VIEW A: VOICE UI ── -->
             <Grid x:Name="VoiceUiContainer" ColumnSpacing="16">
                 <Grid.ColumnDefinitions>
@@ -515,8 +526,8 @@
             </Grid>
         </Grid>
 
-        <!-- ═══════════════ Row 2: Prompt / Input Bar ═══════════════ -->
-        <Border Grid.Row="2" Background="{StaticResource HudPanelBg}"
+        <!-- ═══════════════ Row 3: Prompt / Input Bar ═══════════════ -->
+        <Border Grid.Row="3" Background="{StaticResource HudPanelBg}"
                 BorderBrush="{StaticResource HudBorder}" BorderThickness="1"
                 CornerRadius="8" Padding="6">
             <Grid ColumnSpacing="10">

@@ -24,7 +24,7 @@ namespace OpenClaw.Shared.Coding.Orchestrator;
 /// Central orchestrator coordinating planning, repository understanding, context retrieval,
 /// safe file modifications, terminal execution, debugging, testing, review, and session persistence.
 /// </summary>
-public sealed class CodingAgentOrchestrator
+public sealed partial class CodingAgentOrchestrator
 {
     private readonly string _workspaceRoot;
     private readonly RepositoryAnalyzer _analyzer;

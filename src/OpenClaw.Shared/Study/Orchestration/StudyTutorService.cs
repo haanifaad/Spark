@@ -19,13 +19,16 @@ public sealed class StudyTutorService : IStudyTutorService
 {
     private readonly ISparkModelRouter? _modelRouter;
     private readonly IStudyIntentRouter? _intentRouter;
+    private readonly OpenClaw.Shared.Inference.ISparkInferenceEngine? _inferenceEngine;
 
     public StudyTutorService(
         ISparkModelRouter? modelRouter = null,
-        IStudyIntentRouter? intentRouter = null)
+        IStudyIntentRouter? intentRouter = null,
+        OpenClaw.Shared.Inference.ISparkInferenceEngine? inferenceEngine = null)
     {
         _modelRouter = modelRouter;
         _intentRouter = intentRouter;
+        _inferenceEngine = inferenceEngine;
     }
 
     public string BuildSystemPrompt(
@@ -89,8 +92,42 @@ public sealed class StudyTutorService : IStudyTutorService
         bool isFallback = false;
         string content = string.Empty;
 
-        // 6. Execute inference via SPARK Model Router or resilient local synthesis
-        if (_modelRouter != null)
+        // 6. Execute inference via ISparkInferenceEngine, SPARK Model Router, or resilient local synthesis
+        if (_inferenceEngine != null)
+        {
+            try
+            {
+                var messages = new List<OpenClaw.Shared.Inference.SparkInferenceMessage>();
+                foreach (var m in session.Messages.TakeLast(8))
+                {
+                    var role = m.Sender == StudyMessageSender.Tutor
+                        ? "assistant"
+                        : "user";
+                    messages.Add(new OpenClaw.Shared.Inference.SparkInferenceMessage(role, m.Content));
+                }
+                messages.Add(new OpenClaw.Shared.Inference.SparkInferenceMessage("user", userPrompt));
+
+                var req = new OpenClaw.Shared.Inference.SparkInferenceRequest
+                {
+                    Messages = messages,
+                    SystemPrompt = systemPrompt,
+                    TaskCategory = taskCategory
+                };
+
+                var resp = await _inferenceEngine.CompleteChatAsync(req, ct).ConfigureAwait(false);
+                if (resp.Success && !string.IsNullOrWhiteSpace(resp.Content))
+                {
+                    content = resp.Content;
+                    modelUsed = resp.ModelUsed ?? "spark-inference-engine";
+                }
+            }
+            catch
+            {
+                // Fall through to ModelRouter / Ollama
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(content) && _modelRouter != null)
         {
             try
             {
@@ -103,10 +140,14 @@ public sealed class StudyTutorService : IStudyTutorService
                     {
                         try
                         {
+                            var fullPrompt = string.IsNullOrWhiteSpace(conversationContext)
+                                ? userPrompt
+                                : $"Previous Dialogue:\n{conversationContext}\n\nCurrent Question: {userPrompt}";
+
                             using var ollama = new OpenClaw.Shared.Inference.OllamaInferenceBackend();
                             var chatRes = await ollama.ChatAsync(new OpenClaw.Shared.Inference.LocalInferenceChatRequest(
                                 Model: descriptor.ModelId ?? "spark-local-default",
-                                Prompt: userPrompt,
+                                Prompt: fullPrompt,
                                 System: systemPrompt,
                                 Temperature: 0.7,
                                 MaxTokens: 1024,

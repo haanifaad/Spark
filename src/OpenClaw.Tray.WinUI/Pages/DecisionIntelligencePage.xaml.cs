@@ -37,9 +37,10 @@ public sealed partial class DecisionIntelligencePage : Page
         {
             case LayaRuntimeStatus.NotInstalled:
                 RuntimeInfoBar.Severity = InfoBarSeverity.Informational;
-                RuntimeInfoBar.Title = "Not Installed";
-                RuntimeInfoBar.Message = "Laya is optional and not currently installed on this system. Click 'Download and Install' to enable native decision intelligence.";
-                RuntimeStatusText.Text = "Status: Not Installed";
+                RuntimeInfoBar.Title = "Deterministic Keyword Heuristic Active";
+                RuntimeInfoBar.Message = "ONNX neural runtime is not installed. SPARK decision intelligence is using deterministic System 1 heuristic classification.";
+                RuntimeStatusText.Text = "ONNX Neural Runtime: Not Installed (Using Deterministic Keyword Heuristic)";
+                ModelDetailsText.Text = "Model Weights: Not Installed (Operating in Local Deterministic Heuristic Mode)";
                 StatusDot.Fill = (Brush)Application.Current.Resources["SystemFillColorNeutralBrush"];
                 InstallButton.Visibility = Visibility.Visible;
                 RestartButton.Visibility = Visibility.Collapsed;
@@ -61,9 +62,12 @@ public sealed partial class DecisionIntelligencePage : Page
 
             case LayaRuntimeStatus.InstalledDisabled:
                 RuntimeInfoBar.Severity = InfoBarSeverity.Warning;
-                RuntimeInfoBar.Title = "Installed but Inactive";
-                RuntimeInfoBar.Message = "Runtime files and models are installed, but the engine is currently stopped or disabled.";
-                RuntimeStatusText.Text = "Status: Installed (Stopped)";
+                RuntimeInfoBar.Title = "Installed (Neural Weights Pending)";
+                RuntimeInfoBar.Message = _runtimeManager.HasGenuineNeuralModel
+                    ? "Runtime files and models are installed, but the engine is currently stopped or disabled."
+                    : "Runtime registered, but ONNX neural model weights are not present on disk. Local deterministic heuristic will be used.";
+                RuntimeStatusText.Text = _runtimeManager.HasGenuineNeuralModel ? "Status: Installed (Stopped)" : "ONNX Neural Runtime: Not Installed (Using Deterministic Keyword Heuristic)";
+                ModelDetailsText.Text = _runtimeManager.HasGenuineNeuralModel ? "Active Weights: Installed" : "Model Weights: Not Installed (Operating in Local Deterministic Heuristic Mode)";
                 StatusDot.Fill = (Brush)Application.Current.Resources["SystemFillColorNeutralBrush"];
                 InstallButton.Visibility = Visibility.Collapsed;
                 RestartButton.Visibility = Visibility.Visible;
@@ -72,11 +76,24 @@ public sealed partial class DecisionIntelligencePage : Page
                 break;
 
             case LayaRuntimeStatus.EnabledOperational:
-                RuntimeInfoBar.Severity = InfoBarSeverity.Success;
-                RuntimeInfoBar.Title = "Operational & Active";
-                RuntimeInfoBar.Message = $"Laya Decision Intelligence is active on {ModelSelector.SelectedItem as ComboBoxItem ?? ModelSelector.Items[0]} with verified integrity.";
-                RuntimeStatusText.Text = "Status: Enabled & Operational";
-                StatusDot.Fill = (Brush)Application.Current.Resources["SystemFillColorSuccessBrush"];
+                if (!_runtimeManager.HasGenuineNeuralModel)
+                {
+                    RuntimeInfoBar.Severity = InfoBarSeverity.Informational;
+                    RuntimeInfoBar.Title = "Deterministic Keyword Heuristic Active";
+                    RuntimeInfoBar.Message = "ONNX model weights are not downloaded. SPARK decision intelligence is safely operating via deterministic keyword heuristics.";
+                    RuntimeStatusText.Text = "ONNX Neural Runtime: Not Installed (Using Deterministic Keyword Heuristic)";
+                    ModelDetailsText.Text = "Active Mode: Local Deterministic Heuristics (Neural weights not downloaded)";
+                    StatusDot.Fill = (Brush)Application.Current.Resources["SystemFillColorNeutralBrush"];
+                }
+                else
+                {
+                    RuntimeInfoBar.Severity = InfoBarSeverity.Success;
+                    RuntimeInfoBar.Title = "Operational & Active";
+                    RuntimeInfoBar.Message = $"Laya Decision Intelligence is active on {ModelSelector.SelectedItem as ComboBoxItem ?? ModelSelector.Items[0]} with verified integrity.";
+                    RuntimeStatusText.Text = "Status: Enabled & Operational";
+                    ModelDetailsText.Text = "Active Weights: Verified ONNX Neural Model";
+                    StatusDot.Fill = (Brush)Application.Current.Resources["SystemFillColorSuccessBrush"];
+                }
                 InstallButton.Visibility = Visibility.Collapsed;
                 RestartButton.Visibility = Visibility.Visible;
                 UninstallButton.Visibility = Visibility.Visible;

@@ -59,6 +59,7 @@ public sealed partial class WorkspaceWindow : WindowEx
     private SettingsShellView? _settings;
     private SettingsShellView? _preparedSettings;
     private Microsoft.UI.Xaml.Controls.Control? _chatFocus;
+    private readonly WorkspaceModeHost ModeHost = new();
 
     /// <summary>Raised when a Settings page saved a user setting.</summary>
     internal event EventHandler? SettingsSaved;
@@ -148,6 +149,8 @@ public sealed partial class WorkspaceWindow : WindowEx
             && Environment.GetEnvironmentVariable("OPENCLAW_TRAY_DATA_DIR") is { Length: > 0 }));
         WirePins();
         TopDivisionSwitcher.DivisionSelected += OnDivisionSwitcherSelected;
+        ModeHostContainer.Children.Add(ModeHost);
+        ModeHost.SetChatPage(_chat);
         CurrentApp.DivisionManager.RegisterNavigationHandler(OnDivisionManagerNavigationAsync);
     }
 
@@ -274,7 +277,7 @@ public sealed partial class WorkspaceWindow : WindowEx
             {
                 Icon = "Audio",
                 Title = "Switch to Voice Mode (HUD)",
-                Subtitle = "Mark-LVII Blue HUD voice assistant & audio visualizer",
+                Subtitle = "SPARK Blue HUD voice assistant & audio visualizer",
                 Execute = async () => await CurrentApp.DivisionManager.SwitchDivisionAsync(SparkDivision.VoiceMode)
             },
             new()
@@ -566,6 +569,11 @@ public sealed partial class WorkspaceWindow : WindowEx
 
     private void RenderSettings()
     {
+        if (ModeHost != null)
+        {
+            ModeHost.Visibility = Visibility.Collapsed;
+            ModeHostContainer.Visibility = Visibility.Collapsed;
+        }
         var view = EnsureSettings();
         _sidebarInvoked = false;
         if (_chat.CurrentSessionKey is { Length: > 0 } activeSession)
@@ -792,25 +800,36 @@ public sealed partial class WorkspaceWindow : WindowEx
         await CurrentApp.DivisionManager.SwitchDivisionAsync(division);
     }
 
-    private Task<bool> OnDivisionManagerNavigationAsync(SparkDivision division, object? parameter)
+    private async Task<bool> OnDivisionManagerNavigationAsync(SparkDivision division, object? parameter)
     {
-        WorkspaceDestination destination = division switch
+        if (division == SparkDivision.Chat)
         {
-            SparkDivision.Chat => new WorkspaceDestination(WorkspacePageId.Home, CurrentApp.DivisionManager.GetDivisionState<string>(SparkDivision.Chat)),
-            SparkDivision.Work => WorkspaceDestination.Settings("work", embedded: true),
-            SparkDivision.Code => WorkspaceDestination.Settings("code", embedded: true),
-            SparkDivision.Study => WorkspaceDestination.Settings("study", embedded: true),
-            SparkDivision.Creative => WorkspaceDestination.Settings("creative", embedded: true),
-            SparkDivision.VoiceMode => WorkspaceDestination.Settings("voice-mode", embedded: true),
-            _ => new WorkspaceDestination(WorkspacePageId.Home)
-        };
+            ModeHostContainer.Visibility = Visibility.Collapsed;
+            ModeHost.Visibility = Visibility.Collapsed;
+            SettingsSection.Visibility = Visibility.Collapsed;
+            NavigationSection.Visibility = Visibility.Visible;
+            _ = ModeHost.ActivateModeAsync(division, parameter);
+            Navigate(new WorkspaceDestination(WorkspacePageId.Home, CurrentApp.DivisionManager.GetDivisionState<string>(SparkDivision.Chat)));
+            UpdateDivisionSwitcherSelection();
+            return true;
+        }
 
-        Navigate(destination);
-        return Task.FromResult(true);
+        // For Work, Code, Study, Creative, VoiceMode: host directly in WorkspaceModeHost, separated from SettingsShellView
+        NavigationSection.Visibility = Visibility.Collapsed;
+        SettingsSection.Visibility = Visibility.Collapsed;
+        ModeHostContainer.Visibility = Visibility.Visible;
+        ModeHost.Visibility = Visibility.Visible;
+        await ModeHost.ActivateModeAsync(division, parameter);
+
+        UpdateDivisionSwitcherSelection();
+        return true;
     }
 
     private SparkDivision ResolveCurrentDivision()
     {
+        if (ModeHostContainer.Visibility == Visibility.Visible || ModeHost.Visibility == Visibility.Visible)
+            return ModeHost.CurrentDivision;
+
         if (Destination.Page == WorkspacePageId.Home)
             return SparkDivision.Chat;
 
@@ -910,8 +929,28 @@ public sealed partial class WorkspaceWindow : WindowEx
         SessionsEmpty.Visibility = sessions.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         NewAgentOption.IsEnabled = !_showingAgentCreation;
         var selectionRequired = !_agentSelection.IsReady;
-        NewSessionButton.IsEnabled =
-            !_creatingSession && _state.Status == ConnectionStatus.Connected && !selectionRequired;
+        var hasDirectChat = _chat.DirectChatProvider is not null;
+        if (hasDirectChat && CurrentApp.GatewayClient is not { IsConnectedToGateway: true })
+        {
+            var directSnap = _chat.DirectChatProvider!.LoadAsync().GetAwaiter().GetResult();
+            var directSessions = directSnap.Threads.Select(t => new WorkspaceSession(
+                Key: t.Id,
+                Title: t.Title,
+                AgentId: "spark",
+                IsPinned: t.IsPinned,
+                IsUnread: false,
+                IsArchived: false,
+                IsWorking: t.Activity == OpenClaw.Chat.ChatActivity.Working)).ToList();
+            SyncSessionItems(_sessionItems, directSessions, "WorkspaceSession", NavView.MenuItems.IndexOf(SessionsEmpty) + 1);
+            SessionsEmpty.Content = Text("NoSessions");
+            SessionsEmpty.Visibility = directSessions.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            NewSessionButton.IsEnabled = !_creatingSession;
+        }
+        else
+        {
+            NewSessionButton.IsEnabled =
+                !_creatingSession && _state.Status == ConnectionStatus.Connected && !selectionRequired;
+        }
         AutomationProperties.SetHelpText(NewSessionButton, selectionRequired ? Text("SelectAssistant") : string.Empty);
         ToolTipService.SetToolTip(NewSessionButton, selectionRequired ? Text("SelectAssistant") : null);
         _updating = false;
@@ -1078,6 +1117,13 @@ public sealed partial class WorkspaceWindow : WindowEx
             return;
         if (CurrentApp.GatewayClient is not { IsConnectedToGateway: true } client)
         {
+            if (_chat.DirectChatProvider is { } direct)
+            {
+                var newKey = direct.CreateNewConversation();
+                RefreshSidebar();
+                SelectSession(newKey);
+                return;
+            }
             ShowError(Text("ConnectionRequired"));
             OpenCompanion(CompanionPageId.Connection);
             return;
@@ -1102,6 +1148,13 @@ public sealed partial class WorkspaceWindow : WindowEx
             return Task.CompletedTask;
         if (CurrentApp.GatewayClient is not { IsConnectedToGateway: true } client)
         {
+            if (_chat.DirectChatProvider is { } direct)
+            {
+                var newKey = direct.ForkConversation(request.ForkFromSessionKey ?? SelectedSessionKey ?? "spark:main", request.ParentSessionKey);
+                RefreshSidebar();
+                SelectSession(newKey);
+                return Task.CompletedTask;
+            }
             ShowError(Text("ConnectionRequired"));
             return Task.CompletedTask;
         }
@@ -1948,9 +2001,11 @@ public sealed partial class WorkspaceWindow : WindowEx
         }
         try { CurrentApp.PageActivator?.Reset(); }
         catch (Exception ex) { Logger.Warn($"[Workspace] Navigation scope reset on close failed: {ex.Message}"); }
+        ModeHost?.Dispose();
         _deferred.Clear();
         _chatFocus = null;
         _chat.CloseSurface();
         _chat.SessionSelected -= OnChatSessionSelected;
     }
 }
+

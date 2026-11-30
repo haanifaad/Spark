@@ -12,6 +12,7 @@ using OpenClaw.Shared.Coding.Orchestrator;
 using OpenClaw.Shared.Coding.Permissions;
 using OpenClaw.Shared.Coding.ReverseEngineering;
 using OpenClaw.Shared.Coding.Sessions;
+using OpenClaw.Shared.Coding.Terminal;
 using OpenClaw.Shared.Memory;
 
 namespace OpenClaw.Shared.Coding;
@@ -34,6 +35,7 @@ public sealed class CodingDivisionService : ICodingDivisionService
     public CodingSession? CurrentSession => _orchestrator?.ActiveSession;
     public CodingAgentOrchestrator? CurrentOrchestrator => _orchestrator;
     public CodingPermissionManager PermissionManager => _permissionManager;
+    public CodingTerminalEngine? Terminal => _orchestrator?.Terminal;
 
     public ShannonAuditEngine AuditEngine { get; } = new();
     public CraftEngine CraftEngine { get; } = new();
@@ -87,6 +89,27 @@ public sealed class CodingDivisionService : ICodingDivisionService
     {
         EnsureWorkspaceOpened();
         return await _orchestrator!.ExecuteTaskAsync(prompt, modelGenerator, ct);
+    }
+
+    public async Task<CodingMessage> SendAgenticPromptAsync(
+        string prompt,
+        OpenClaw.Shared.Inference.ISparkInferenceEngine inferenceEngine,
+        string? preferredModelId = null,
+        CancellationToken ct = default)
+    {
+        EnsureWorkspaceOpened();
+        Func<string, Task<string>> generator = async (p) =>
+        {
+            var res = await inferenceEngine.CompleteChatAsync(new OpenClaw.Shared.Inference.SparkInferenceRequest
+            {
+                Messages = [new OpenClaw.Shared.Inference.SparkInferenceMessage("user", p)],
+                ModelId = preferredModelId,
+                TaskCategory = OpenClaw.Shared.Inference.Routing.SparkTaskCategory.Coding,
+                PrivacyMode = OpenClaw.Shared.Inference.Routing.SparkModelPrivacyMode.PreferLocal
+            }, ct).ConfigureAwait(false);
+            return res.Content;
+        };
+        return await _orchestrator!.ExecuteTaskAsync(prompt, generator, ct);
     }
 
     public async Task<FileChangeRecord> EditFileAsync(string filePath, string oldString, string newString, bool replaceAll = false, CancellationToken ct = default)

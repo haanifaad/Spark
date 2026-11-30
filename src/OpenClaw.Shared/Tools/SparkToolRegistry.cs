@@ -3,28 +3,55 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using OpenClaw.Shared.Data;
+using OpenClaw.Shared.Security;
+using OpenClaw.Shared.Security.Audit;
 using OpenClaw.Shared.Security.Sentinel;
 using OpenClaw.Shared.Tools.Browser;
 using OpenClaw.Shared.Tools.Connectors;
 using OpenClaw.Shared.Tools.Development;
 using OpenClaw.Shared.Tools.Filesystem;
+using OpenClaw.Shared.Tools.Reversal;
 
 namespace OpenClaw.Shared.Tools;
 
 /// <summary>
 /// Thread-safe implementation of the unified tool registry.
-/// Enforces permission requirements, execution timeouts, risk classifications, and audit events.
+/// Enforces permission requirements, execution timeouts, risk classifications, cryptographic HMAC approval
+/// tickets, state reversal captures, and comprehensive audit events across SQLite and JSONL audit logs.
 /// </summary>
 public class SparkToolRegistry : ISparkToolRegistry
 {
     private readonly ConcurrentDictionary<string, ISparkTool> _tools = new(StringComparer.OrdinalIgnoreCase);
     private readonly ISentinelReviewer? _sentinel;
+    private readonly ISparkReversalManager? _reversalManager;
+    private readonly HmacApprovalGuard _hmacGuard;
+    private readonly ISparkAuditLogger? _auditLogger;
+    private readonly ISparkDatabaseService? _databaseService;
 
-    public SparkToolRegistry(ISentinelReviewer? sentinel = null)
+    /// <summary>
+    /// When true, any tool with RiskLevel >= High strictly requires a cryptographically valid HMAC ticket,
+    /// even if IsApproved flag is set. Defaults to false for backward compatibility, automatically active when tickets are passed.
+    /// </summary>
+    public bool EnforceHmacTickets { get; set; }
+
+    public HmacApprovalGuard HmacGuard => _hmacGuard;
+
+    public SparkToolRegistry(
+        ISentinelReviewer? sentinel = null,
+        ISparkReversalManager? reversalManager = null,
+        HmacApprovalGuard? hmacGuard = null,
+        ISparkAuditLogger? auditLogger = null,
+        ISparkDatabaseService? databaseService = null)
     {
         _sentinel = sentinel;
+        _reversalManager = reversalManager;
+        _hmacGuard = hmacGuard ?? new HmacApprovalGuard();
+        _auditLogger = auditLogger;
+        _databaseService = databaseService;
     }
 
     public event EventHandler<SparkToolExecutionEventArgs>? ToolExecutionCompleted;
@@ -40,7 +67,12 @@ public class SparkToolRegistry : ISparkToolRegistry
         _tools[tool.Metadata.Id] = tool;
     }
 
-    public void RegisterStandardTools(SparkFilesystemBoundary? filesystemBoundary = null)
+    public void RegisterStandardTools(SparkFilesystemBoundary? filesystemBoundary = null) =>
+        RegisterStandardTools(filesystemBoundary, browserWorker: null);
+
+    public void RegisterStandardTools(
+        SparkFilesystemBoundary? filesystemBoundary,
+        OpenClaw.Shared.Browser.ISparkBrowserWorker? browserWorker)
     {
         var boundary = filesystemBoundary ?? new SparkFilesystemBoundary();
         RegisterTool(new SparkReadFileTool(boundary));
@@ -55,6 +87,13 @@ public class SparkToolRegistry : ISparkToolRegistry
         RegisterTool(new SparkBrowserNavigateTool());
         RegisterTool(new SparkBrowserSearchTool());
         RegisterTool(new SparkBrowserDownloadTool(boundary));
+        if (browserWorker != null)
+        {
+            RegisterTool(new SparkBrowserInteractTool(browserWorker, "open"));
+            RegisterTool(new SparkBrowserInteractTool(browserWorker, "click"));
+            RegisterTool(new SparkBrowserInteractTool(browserWorker, "fill"));
+            RegisterTool(new SparkBrowserInteractTool(browserWorker, "snapshot"));
+        }
 
         var notesConnector = new LocalProductivityNotesConnector();
         RegisterTool(new SparkNotesTool(notesConnector, "create"));
@@ -115,6 +154,7 @@ public class SparkToolRegistry : ISparkToolRegistry
                 "ToolId cannot be null or empty.",
                 SparkToolRiskLevel.Low,
                 sw.Elapsed);
+            await RecordAuditAsync(request, resp, null, cancellationToken).ConfigureAwait(false);
             OnExecutionCompleted(request, resp);
             return resp;
         }
@@ -138,6 +178,7 @@ public class SparkToolRegistry : ISparkToolRegistry
                     $"Tool '{request.ToolId}' is not registered in the system tool catalog.",
                     SparkToolRiskLevel.Low,
                     sw.Elapsed);
+                await RecordAuditAsync(request, resp, null, cancellationToken).ConfigureAwait(false);
                 OnExecutionCompleted(request, resp);
                 return resp;
             }
@@ -152,6 +193,7 @@ public class SparkToolRegistry : ISparkToolRegistry
                 $"Tool '{request.ToolId}' is currently disabled by administrative policy.",
                 meta.RiskLevel,
                 sw.Elapsed);
+            await RecordAuditAsync(request, resp, meta, cancellationToken).ConfigureAwait(false);
             OnExecutionCompleted(request, resp);
             return resp;
         }
@@ -171,6 +213,7 @@ public class SparkToolRegistry : ISparkToolRegistry
                     $"Execution denied: Caller lacks required permissions [{string.Join(", ", missing)}].",
                     meta.RiskLevel,
                     sw.Elapsed);
+                await RecordAuditAsync(request, resp, meta, cancellationToken).ConfigureAwait(false);
                 OnExecutionCompleted(request, resp);
                 return resp;
             }
@@ -185,7 +228,7 @@ public class SparkToolRegistry : ISparkToolRegistry
 
             var sentinelReq = new SentinelEvaluationRequest
             {
-                TaskId = request.SessionId ?? Guid.NewGuid().ToString("N"),
+                TaskId = request.SessionId ?? request.Lineage?.SessionId ?? Guid.NewGuid().ToString("N"),
                 ProposedToolName = meta.Id,
                 OperationArguments = request.Arguments,
                 TaskOriginalInstruction = request.CallerIdentity,
@@ -201,6 +244,7 @@ public class SparkToolRegistry : ISparkToolRegistry
                     $"Execution rejected by Sentinel security review: {string.Join("; ", verdict.Reasons)}",
                     meta.RiskLevel,
                     sw.Elapsed);
+                await RecordAuditAsync(request, resp, meta, cancellationToken).ConfigureAwait(false);
                 OnExecutionCompleted(request, resp);
                 return resp;
             }
@@ -213,6 +257,7 @@ public class SparkToolRegistry : ISparkToolRegistry
                     $"Execution denied: Sentinel policy requires explicit user approval before executing '{request.ToolId}'. {string.Join("; ", verdict.Reasons)}",
                     meta.RiskLevel,
                     sw.Elapsed);
+                await RecordAuditAsync(request, resp, meta, cancellationToken).ConfigureAwait(false);
                 OnExecutionCompleted(request, resp);
                 return resp;
             }
@@ -230,11 +275,68 @@ public class SparkToolRegistry : ISparkToolRegistry
                 requiredPermissions = meta.RequiredPermissions
             };
             var resp = SparkToolExecutionResponse.Ok(meta.Id, dryRunResult, meta.RiskLevel, sw.Elapsed);
+            await RecordAuditAsync(request, resp, meta, cancellationToken).ConfigureAwait(false);
             OnExecutionCompleted(request, resp);
             return resp;
         }
 
-        // 3. Bounded execution timeout wrapping
+        // 4. Actuation Barrier & Cryptographic HMAC Approval Verification
+        if (meta.RiskLevel >= SparkToolRiskLevel.High)
+        {
+            var ticket = request.SingleUseApprovalTicket ?? request.ApprovalId;
+            var canonicalArgsJson = JsonSerializer.Serialize(request.Arguments);
+
+            if (!string.IsNullOrWhiteSpace(ticket))
+            {
+                bool isTicketValid = _hmacGuard.ValidateTicket(ticket, meta.Id, canonicalArgsJson);
+                if (!isTicketValid)
+                {
+                    sw.Stop();
+                    var resp = SparkToolExecutionResponse.Fail(
+                        request.ToolId,
+                        $"Execution denied: Unauthorized or invalid single-use HMAC approval ticket for '{request.ToolId}'.",
+                        meta.RiskLevel,
+                        sw.Elapsed);
+                    await RecordAuditAsync(request, resp, meta, cancellationToken).ConfigureAwait(false);
+                    OnExecutionCompleted(request, resp);
+                    return resp;
+                }
+            }
+            else if (EnforceHmacTickets)
+            {
+                sw.Stop();
+                var resp = SparkToolExecutionResponse.Fail(
+                    request.ToolId,
+                    $"Execution denied: High/Critical risk tool '{request.ToolId}' requires a valid single-use HMAC approval ticket.",
+                    meta.RiskLevel,
+                    sw.Elapsed);
+                await RecordAuditAsync(request, resp, meta, cancellationToken).ConfigureAwait(false);
+                OnExecutionCompleted(request, resp);
+                return resp;
+            }
+        }
+
+        // 5. Pre-execution State Capture (Reversal Support)
+        SparkReversalMetadata? reversalMeta = null;
+        if (_reversalManager != null &&
+            (meta.RiskLevel >= SparkToolRiskLevel.High ||
+             meta.Id == "fs_write_file" || meta.Id == "fs_edit_file" || meta.Id == "fs_delete_file"))
+        {
+            try
+            {
+                reversalMeta = await _reversalManager.CapturePreExecutionStateAsync(
+                    meta.Id,
+                    request.Arguments,
+                    SparkToolReversibility.Reversible,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Reversal capture error should not silently corrupt tool execution
+            }
+        }
+
+        // 6. Bounded execution timeout wrapping
         var effectiveTimeout = meta.DefaultTimeout > TimeSpan.Zero
             ? meta.DefaultTimeout
             : TimeSpan.FromSeconds(30);
@@ -248,6 +350,12 @@ public class SparkToolRegistry : ISparkToolRegistry
             sw.Stop();
             response.Duration = sw.Elapsed;
             response.RiskLevel = meta.RiskLevel;
+            if (reversalMeta != null)
+            {
+                response.ReversalOperationId = reversalMeta.OperationId;
+            }
+
+            await RecordAuditAsync(request, response, meta, cancellationToken).ConfigureAwait(false);
             OnExecutionCompleted(request, response);
             return response;
         }
@@ -259,6 +367,7 @@ public class SparkToolRegistry : ISparkToolRegistry
                 $"Execution timed out after {effectiveTimeout.TotalSeconds:0.##}s bounded limit.",
                 meta.RiskLevel,
                 sw.Elapsed);
+            await RecordAuditAsync(request, resp, meta, cancellationToken).ConfigureAwait(false);
             OnExecutionCompleted(request, resp);
             return resp;
         }
@@ -270,6 +379,7 @@ public class SparkToolRegistry : ISparkToolRegistry
                 "Tool execution was canceled by caller.",
                 meta.RiskLevel,
                 sw.Elapsed);
+            await RecordAuditAsync(request, resp, meta, cancellationToken).ConfigureAwait(false);
             OnExecutionCompleted(request, resp);
             return resp;
         }
@@ -281,8 +391,85 @@ public class SparkToolRegistry : ISparkToolRegistry
                 $"Tool execution error: {ex.Message}",
                 meta.RiskLevel,
                 sw.Elapsed);
+            await RecordAuditAsync(request, resp, meta, cancellationToken).ConfigureAwait(false);
             OnExecutionCompleted(request, resp);
             return resp;
+        }
+    }
+
+    public async Task<bool> UndoOperationAsync(string operationId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(operationId) || _reversalManager == null)
+        {
+            return false;
+        }
+
+        return await _reversalManager.AttemptReversalAsync(operationId, this, ct).ConfigureAwait(false);
+    }
+
+    private async Task RecordAuditAsync(
+        SparkToolExecutionRequest request,
+        SparkToolExecutionResponse response,
+        SparkToolMetadata? meta,
+        CancellationToken ct)
+    {
+        var risk = meta?.RiskLevel ?? response.RiskLevel;
+        var sessionId = request.SessionId ?? request.Lineage?.SessionId ?? "session_default";
+
+        // 1. Append-only JSONL tamper-evident audit logger
+        if (_auditLogger != null)
+        {
+            try
+            {
+                await _auditLogger.LogEventAsync(new SparkAuditRecord
+                {
+                    SessionId = sessionId,
+                    UserId = request.UserId ?? "user_default",
+                    Operation = $"tool_execution:{request.ToolId}",
+                    ToolId = request.ToolId,
+                    RiskLevel = risk,
+                    Success = response.Success,
+                    ResultSummary = response.Success ? "Tool execution completed successfully" : response.Error,
+                    ErrorMessage = response.Error
+                }, ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Logging failure must never break execution
+            }
+        }
+
+        // 2. Master SQLite database persistence
+        if (_databaseService != null)
+        {
+            try
+            {
+                var auditId = response.AuditId ?? Guid.NewGuid().ToString("N");
+                var taskId = request.Lineage?.RunId ?? "task_default";
+                var argsJson = JsonSerializer.Serialize(request.Arguments);
+                var resultJson = response.Result != null ? JsonSerializer.Serialize(response.Result) : null;
+
+                using var conn = await _databaseService.OpenConnectionAsync(ct).ConfigureAwait(false);
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = @"
+                    INSERT INTO tool_executions (id, session_id, tool_name, division, arguments_json, result_json, is_error, duration_ms, risk_level, approval_status, created_at)
+                    VALUES ($id, $sessionId, $tool, 'Registry', $args, $res, $err, $dur, $risk, 'Executed', $now);
+                ";
+                cmd.Parameters.AddWithValue("$id", auditId);
+                cmd.Parameters.AddWithValue("$sessionId", (object?)sessionId ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$tool", request.ToolId);
+                cmd.Parameters.AddWithValue("$args", argsJson);
+                cmd.Parameters.AddWithValue("$res", (object?)resultJson ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$err", response.Success ? 0 : 1);
+                cmd.Parameters.AddWithValue("$dur", response.Duration.TotalMilliseconds);
+                cmd.Parameters.AddWithValue("$risk", risk.ToString());
+                cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+                await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                // DB logging failure should never crash caller
+            }
         }
     }
 

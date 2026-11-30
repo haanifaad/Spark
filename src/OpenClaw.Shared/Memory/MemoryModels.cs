@@ -5,6 +5,31 @@ using System.Text.Json.Serialization;
 namespace OpenClaw.Shared.Memory;
 
 /// <summary>
+/// Origin trust level for persistent memory items.
+/// </summary>
+public enum MemoryTrustLevel
+{
+    /// <summary>Explicit user assertion or configuration.</summary>
+    UserExplicit = 0,
+
+    /// <summary>Extracted or synthesized by agent turns.</summary>
+    AgentSynthesized = 1,
+
+    /// <summary>Ingested from untrusted external documents, web pages, or tool outputs.</summary>
+    UntrustedExternal = 2
+}
+
+/// <summary>
+/// Retrieval execution strategy for hybrid search.
+/// </summary>
+public enum SearchMode
+{
+    Hybrid = 0,
+    LexicalOnly = 1,
+    VectorOnly = 2
+}
+
+/// <summary>
 /// Scopes of persistent memory in SPARK.
 /// </summary>
 public enum MemoryScope
@@ -66,6 +91,8 @@ public sealed record MemoryRecord
     public IReadOnlyList<string> Tags { get; init; } = Array.Empty<string>();
     public string? Provenance { get; init; }
     public double Confidence { get; init; } = 1.0;
+    public MemoryTrustLevel TrustLevel { get; init; } = MemoryTrustLevel.AgentSynthesized;
+    public float[]? Embedding { get; init; }
     public bool IsPinned { get; init; }
     public bool IsArchived { get; init; }
     public IReadOnlyList<MemoryRevision> Revisions { get; init; } = Array.Empty<MemoryRevision>();
@@ -102,6 +129,7 @@ public sealed record MemorySearchResult(
 public sealed record MemoryFilter
 {
     public MemoryScope? Scope { get; init; }
+    public MemoryScope? ScopeFilter { get => Scope; init => Scope = value; }
     public MemoryCategory? Category { get; init; }
     public string? ProjectId { get; init; }
     public IReadOnlyList<string>? RequiredTags { get; init; }
@@ -109,6 +137,9 @@ public sealed record MemoryFilter
     public DateTimeOffset? CreatedAfter { get; init; }
     public DateTimeOffset? CreatedBefore { get; init; }
     public double MinConfidence { get; init; } = 0.0;
+    public MemoryTrustLevel? TrustLevel { get; init; }
+    public SearchMode SearchMode { get; init; } = SearchMode.Hybrid;
+    public float[]? QueryEmbedding { get; init; }
 }
 
 /// <summary>

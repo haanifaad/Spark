@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using OpenClaw.Shared.Background;
+using OpenClaw.Shared.Browser;
 using OpenClaw.Shared.Channels;
 using OpenClaw.Shared.Inference;
 using OpenClaw.Shared.Inference.Routing;
@@ -44,6 +45,7 @@ internal sealed class SparkAutonomousAgentViewModel : INavigationAware, IDisposa
     private readonly SpecialistCoordinator? _specialistCoordinator;
     private readonly AutonomousRoutineScheduler? _routineScheduler;
     private readonly IUiDispatcher? _dispatcher;
+    private readonly ISparkBrowserWorker? _browserWorker;
 
     private bool _isLoading;
     private string? _statusMessage;
@@ -106,6 +108,11 @@ internal sealed class SparkAutonomousAgentViewModel : INavigationAware, IDisposa
     private string _newRoutineTitle = string.Empty;
     private string _newRoutinePrompt = string.Empty;
     private string _newRoutineInterval = "60";
+    private string _selectedTaskResultSummary = string.Empty;
+    private string _browserUrlInput = "https://example.com";
+    private string _browserStatusText = "Playwright Chromium: Idle";
+    private string _browserSnapshotSummary = "Enter a URL or submit a browser task to control Chromium live.";
+    private string _browserScreenshotBase64 = string.Empty;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -433,6 +440,36 @@ internal sealed class SparkAutonomousAgentViewModel : INavigationAware, IDisposa
         set => SetField(ref _newRoutineInterval, value);
     }
 
+    public string SelectedTaskResultSummary
+    {
+        get => _selectedTaskResultSummary;
+        private set => SetField(ref _selectedTaskResultSummary, value);
+    }
+
+    public string BrowserUrlInput
+    {
+        get => _browserUrlInput;
+        set => SetField(ref _browserUrlInput, value);
+    }
+
+    public string BrowserStatusText
+    {
+        get => _browserStatusText;
+        private set => SetField(ref _browserStatusText, value);
+    }
+
+    public string BrowserSnapshotSummary
+    {
+        get => _browserSnapshotSummary;
+        private set => SetField(ref _browserSnapshotSummary, value);
+    }
+
+    public string BrowserScreenshotBase64
+    {
+        get => _browserScreenshotBase64;
+        private set => SetField(ref _browserScreenshotBase64, value);
+    }
+
     public SparkAutonomousAgentViewModel(
         ISparkMemoryStore memoryStore,
         ISparkPersonaManager personaManager,
@@ -451,7 +488,8 @@ internal sealed class SparkAutonomousAgentViewModel : INavigationAware, IDisposa
         TeamRoomService? teamRoomService = null,
         SpecialistCoordinator? specialistCoordinator = null,
         AutonomousRoutineScheduler? routineScheduler = null,
-        IUiDispatcher? dispatcher = null)
+        IUiDispatcher? dispatcher = null,
+        ISparkBrowserWorker? browserWorker = null)
     {
         _memoryStore = memoryStore ?? throw new ArgumentNullException(nameof(memoryStore));
         _personaManager = personaManager ?? throw new ArgumentNullException(nameof(personaManager));
@@ -471,6 +509,7 @@ internal sealed class SparkAutonomousAgentViewModel : INavigationAware, IDisposa
         _specialistCoordinator = specialistCoordinator;
         _routineScheduler = routineScheduler;
         _dispatcher = dispatcher;
+        _browserWorker = browserWorker;
     }
 
     public void Activate(object? parameter)
@@ -928,7 +967,8 @@ internal sealed class SparkAutonomousAgentViewModel : INavigationAware, IDisposa
             var created = await _orchestrator.SubmitTaskAsync(instruction, priority: priority, userId: "user_default");
             await LoadTasksAsync();
             await SelectTaskAsync(created.TaskId);
-            StatusMessage = $"Task '{created.Title}' created (ID: {created.TaskId[..8]}).";
+            StatusMessage = $"Task '{created.Title}' created (ID: {created.TaskId[..8]}). Executing...";
+            _ = MonitorTaskExecutionAsync(created.TaskId);
         }
         catch (Exception ex)
         {
@@ -949,12 +989,149 @@ internal sealed class SparkAutonomousAgentViewModel : INavigationAware, IDisposa
         IsTakeoverActive = task.IsUserTakeoverActive;
 
         SelectedTaskSteps.Clear();
+        var summaryLines = new List<string>();
         if (task.Steps != null)
         {
             foreach (var step in task.Steps)
             {
                 SelectedTaskSteps.Add(step);
+                if (!string.IsNullOrWhiteSpace(step.OutputResult))
+                {
+                    summaryLines.Add($"Step {step.Index} [{step.ToolName} -> {step.Status}]:\n{step.OutputResult}");
+                }
             }
+        }
+        SelectedTaskResultSummary = summaryLines.Count > 0
+            ? string.Join("\n\n", summaryLines)
+            : $"Status: {task.Status}. {(task.ErrorMessage ?? "No step outputs recorded yet.")}";
+    }
+
+    private async Task MonitorTaskExecutionAsync(string taskId)
+    {
+        if (_taskStateManager == null) return;
+        for (int i = 0; i < 40; i++)
+        {
+            await Task.Delay(500).ConfigureAwait(false);
+            var task = await _taskStateManager.GetTaskAsync(taskId, "user_default").ConfigureAwait(false);
+            if (task == null) break;
+
+            if (_dispatcher != null)
+            {
+                _dispatcher.TryEnqueue(async () =>
+                {
+                    await LoadTasksAsync();
+                    if (SelectedTask?.TaskId == taskId)
+                        await SelectTaskAsync(taskId);
+                    await RefreshBrowserStatusFromWorkerAsync();
+                });
+            }
+
+            if (task.Status is SparkTaskState.Completed or SparkTaskState.Failed or SparkTaskState.Cancelled
+                or SparkTaskState.Paused or SparkTaskState.WaitingForApproval or SparkTaskState.RequiresUserIntervention)
+            {
+                break;
+            }
+        }
+    }
+
+    public async Task NavigateLiveBrowserAsync()
+    {
+        if (_browserWorker == null)
+        {
+            BrowserStatusText = "Playwright browser worker not available.";
+            return;
+        }
+        var url = BrowserUrlInput?.Trim();
+        if (string.IsNullOrWhiteSpace(url)) return;
+        if (!url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) && !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            url = "https://" + url;
+
+        BrowserStatusText = $"Navigating to {url}...";
+        try
+        {
+            var snap = await _browserWorker.NavigateAsync(url);
+            BrowserUrlInput = snap.ActiveUrl;
+            BrowserStatusText = $"Connected: {snap.PageTitle} ({snap.ActiveUrl})";
+            BrowserSnapshotSummary = string.IsNullOrWhiteSpace(snap.CurrentActionDescription)
+                ? "Page loaded."
+                : snap.CurrentActionDescription;
+            if (!string.IsNullOrWhiteSpace(snap.LatestScreenshotBase64))
+            {
+                BrowserScreenshotBase64 = snap.LatestScreenshotBase64;
+            }
+            StatusMessage = $"Live browser navigated to {snap.ActiveUrl}";
+            IsStatusError = false;
+        }
+        catch (Exception ex)
+        {
+            BrowserStatusText = $"Navigation error: {ex.Message}";
+            BrowserSnapshotSummary = ex.ToString();
+            StatusMessage = $"Live browser failed: {ex.Message}";
+            IsStatusError = true;
+        }
+    }
+
+    public async Task CaptureLiveBrowserScreenshotAsync()
+    {
+        if (_browserWorker == null)
+        {
+            BrowserStatusText = "Playwright browser worker not available.";
+            return;
+        }
+        try
+        {
+            var snap = await _browserWorker.CaptureLiveSnapshotAsync();
+            BrowserStatusText = string.IsNullOrWhiteSpace(snap.ActiveUrl)
+                ? "Playwright Chromium: No page loaded"
+                : $"Active: {snap.PageTitle} ({snap.ActiveUrl})";
+            if (!string.IsNullOrWhiteSpace(snap.CurrentActionDescription))
+                BrowserSnapshotSummary = snap.CurrentActionDescription;
+            if (!string.IsNullOrWhiteSpace(snap.LatestScreenshotBase64))
+            {
+                BrowserScreenshotBase64 = snap.LatestScreenshotBase64;
+            }
+        }
+        catch (Exception ex)
+        {
+            BrowserStatusText = $"Screenshot failed: {ex.Message}";
+        }
+    }
+
+    public async Task CloseLiveBrowserAsync()
+    {
+        if (_browserWorker == null) return;
+        try
+        {
+            await _browserWorker.CloseAsync();
+            BrowserStatusText = "Playwright Chromium: Closed";
+            BrowserSnapshotSummary = "Browser session closed.";
+            BrowserScreenshotBase64 = string.Empty;
+        }
+        catch (Exception ex)
+        {
+            BrowserStatusText = $"Close error: {ex.Message}";
+        }
+    }
+
+    private async Task RefreshBrowserStatusFromWorkerAsync()
+    {
+        if (_browserWorker == null) return;
+        try
+        {
+            var snap = await _browserWorker.CaptureLiveSnapshotAsync();
+            if (!string.IsNullOrWhiteSpace(snap.ActiveUrl))
+            {
+                BrowserUrlInput = snap.ActiveUrl;
+                BrowserStatusText = $"Active: {snap.PageTitle} ({snap.ActiveUrl})";
+                if (!string.IsNullOrWhiteSpace(snap.CurrentActionDescription))
+                    BrowserSnapshotSummary = snap.CurrentActionDescription;
+                if (!string.IsNullOrWhiteSpace(snap.LatestScreenshotBase64))
+                    BrowserScreenshotBase64 = snap.LatestScreenshotBase64;
+            }
+        }
+        catch
+        {
+            // Ignore passive refresh probe failures when browser has not been opened.
         }
     }
 
@@ -1296,9 +1473,20 @@ internal sealed class SparkAutonomousAgentViewModel : INavigationAware, IDisposa
 
         try
         {
-            _routineScheduler.RecordExecutionOutcome(routineId, success: true, "Triggered manually from UI");
+            if (_orchestrator != null)
+            {
+                var created = await _orchestrator.SubmitTaskAsync(routine.Prompt, routine.Title, SparkTaskPriority.Normal, "routine_scheduler");
+                await LoadTasksAsync();
+                await SelectTaskAsync(created.TaskId);
+                _ = MonitorTaskExecutionAsync(created.TaskId);
+                _routineScheduler.RecordExecutionOutcome(routineId, success: true, $"Dispatched task {created.TaskId[..8]}");
+            }
+            else
+            {
+                _routineScheduler.RecordExecutionOutcome(routineId, success: true, "Triggered routine (orchestrator unavailable)");
+            }
             await LoadRoutinesAsync();
-            StatusMessage = $"Routine '{routine.Title}' executed successfully.";
+            StatusMessage = $"Routine '{routine.Title}' executed.";
             IsStatusError = false;
         }
         catch (Exception ex)

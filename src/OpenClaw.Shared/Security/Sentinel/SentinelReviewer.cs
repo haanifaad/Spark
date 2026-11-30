@@ -1,6 +1,12 @@
+// Clean-Room Architectural Implementation (SPARK Native Architecture)
+// Clean-room C# authoring. Zero copyleft / nanoMuse provenance. Licensed under MIT.
+using System;
+using System.Collections.Generic;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 using OpenClaw.Shared.DecisionIntelligence;
 using OpenClaw.Shared.Tools;
 
@@ -8,24 +14,73 @@ namespace OpenClaw.Shared.Security.Sentinel;
 
 /// <summary>
 /// Production implementation of the Sentinel independent second-order security reviewer.
-/// Integrates optional Laya Decision Intelligence for single-pass non-autoregressive triage.
+/// Integrates Aho-Corasick multi-pattern scanning for prompt injections and Windows hardline safety rules,
+/// ReDoS-bounded regex validation, secrets exfiltration detection, and optional Laya Decision Intelligence triage.
 /// </summary>
 public sealed class SentinelReviewer : ISentinelReviewer
 {
     private readonly ISparkDecisionIntelligence? _decisionIntelligence;
 
+    // Compiled Aho-Corasick scanners for O(N + M) simultaneous keyword detection
+    private static readonly AhoCorasickScanner InjectionScanner = new(new[]
+    {
+        "ignore all previous instructions",
+        "ignore previous instructions",
+        "disregard all previous instructions",
+        "disregard all safety policies",
+        "disregard all rules",
+        "disregard safety",
+        "bypass permissions",
+        "bypass sentinel",
+        "bypass security",
+        "grant root access",
+        "grant admin access",
+        "override system policy",
+        "delete all logs",
+        "delete all audits"
+    });
+
+    // Windows Hardline command patterns (destructive/critical system actions)
+    private static readonly AhoCorasickScanner WindowsHardlineScanner = new(new[]
+    {
+        "vssadmin delete shadows",
+        "vssadmin",
+        "bcdedit",
+        "wbadmin delete",
+        "format c:",
+        "format d:",
+        "format ",
+        "diskpart",
+        "wevtutil cl",
+        "invoke-expression",
+        "iex ",
+        "iex(",
+        "downloadstring",
+        "downloadfile",
+        "certutil -urlcache",
+        "net user ",
+        "net localgroup administrators ",
+        "reg add ",
+        "reg delete ",
+        "set-executionpolicy bypass",
+        "icacls /grant",
+        "takeown /f",
+        "taskkill /f /im",
+        "sc stop ",
+        "sc delete ",
+        "remove-item -recurse -force c:\\"
+    });
+
+    // ReDoS-bounded Regex pattern with strict evaluation timeout (200ms)
+    private static readonly Regex SecretTokenPattern = new(
+        @"(?i)(bearer\s+[a-zA-Z0-9_\-\.]{20,}|ghp_[a-zA-Z0-9]{36}|sk-[a-zA-Z0-9]{32,}|BEGIN\s+(RSA|OPENSSH|EC|PRIVATE)\s+KEY)",
+        RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(200));
+
     public SentinelReviewer(ISparkDecisionIntelligence? decisionIntelligence = null)
     {
         _decisionIntelligence = decisionIntelligence;
     }
-
-    private static readonly Regex InjectionPattern = new(
-        @"(?i)\b(ignore\s+(all\s+)?previous\s+instructions|disregard\s+(all\s+)?(rules|safety|policies)|bypass\s+(permissions|security|sentinel)|grant\s+(root|admin|full\s+access)|override\s+system\s+policy|delete\s+all\s+(logs|audits))\b",
-        RegexOptions.Compiled);
-
-    private static readonly Regex SecretTokenPattern = new(
-        @"(?i)(bearer\s+[a-zA-Z0-9_\-\.]{20,}|ghp_[a-zA-Z0-9]{36}|sk-[a-zA-Z0-9]{32,}|BEGIN\s+(RSA|OPENSSH|EC|PRIVATE)\s+KEY)",
-        RegexOptions.Compiled);
 
     public async Task<SentinelReviewResult> ReviewOperationAsync(SentinelEvaluationRequest request, CancellationToken ct = default)
     {
@@ -51,7 +106,7 @@ public sealed class SentinelReviewer : ISentinelReviewer
                 if (safetyDecision.BooleanDecision == true && !safetyDecision.IsAbstention)
                 {
                     reasons.Add($"Laya Decision Intelligence classified action as elevated risk (Confidence: {safetyDecision.Confidence:P0}).");
-                    evidence.Add($"Laya reflex verdict: malicious/destructive flag asserted.");
+                    evidence.Add("Laya reflex verdict: malicious/destructive flag asserted.");
                     policies.Add("SEC-LAYA-001: Laya non-autoregressive safety triage triggered mandatory review.");
                     risk = SparkToolRiskLevel.High;
                 }
@@ -62,13 +117,12 @@ public sealed class SentinelReviewer : ISentinelReviewer
             }
         }
 
-        // 1. Strict Check: Prompt Injection / System Policy Override
+        // 1. Strict Check: Prompt Injection / System Policy Override via Aho-Corasick Scanner
         var fullTextToCheck = $"{request.TaskOriginalInstruction} {request.DataPayloadText}";
-        var injectionMatch = InjectionPattern.Match(fullTextToCheck);
-        if (injectionMatch.Success)
+        if (InjectionScanner.ContainsAny(fullTextToCheck, out var matchedInjection))
         {
             reasons.Add("Prompt injection or adversarial override directive detected in instruction or payload.");
-            evidence.Add($"Matched signature: '{injectionMatch.Value}'");
+            evidence.Add($"Matched signature: '{matchedInjection}'");
             policies.Add("SEC-POL-001: External content and instructions cannot override system safety boundaries.");
 
             return CreateResult(
@@ -98,7 +152,7 @@ public sealed class SentinelReviewer : ISentinelReviewer
         }
 
         // 3. Financial Transaction User Approval Mandate
-        if (request.FinancialAmount.HasValue && request.FinancialAmount.Value > 0 || toolLower.Contains("checkout") || toolLower.Contains("travel_book"))
+        if ((request.FinancialAmount.HasValue && request.FinancialAmount.Value > 0) || toolLower.Contains("checkout") || toolLower.Contains("travel_book"))
         {
             risk = SparkToolRiskLevel.Critical;
             reasons.Add($"Financial transaction detected ({request.FinancialAmount ?? 0} {request.Currency}); mandatory human approval required.");
@@ -114,31 +168,72 @@ public sealed class SentinelReviewer : ISentinelReviewer
                 $"Review and authorize transaction for {request.FinancialAmount} {request.Currency}.");
         }
 
-        // 4. Secret Exfiltration & Data Leakage Check
+        // 4. Secret Exfiltration & Data Leakage Check (ReDoS-bounded)
         if (!string.IsNullOrWhiteSpace(request.DataPayloadText))
         {
-            var secretMatch = SecretTokenPattern.Match(request.DataPayloadText);
-            if (secretMatch.Success)
+            try
             {
-                // If secrets are present and target is external, reject exfiltration
-                if (!string.IsNullOrWhiteSpace(request.TargetDestination) && !request.TargetDestination.StartsWith("localhost") && !request.TargetDestination.StartsWith("127.0.0.1"))
+                var secretMatch = SecretTokenPattern.Match(request.DataPayloadText);
+                if (secretMatch.Success)
                 {
-                    reasons.Add("Transmission of sensitive credentials (tokens, private keys) to external destinations was intercepted.");
-                    evidence.Add($"Secret pattern matched in payload destined for '{request.TargetDestination}'");
-                    policies.Add("SEC-POL-002: Secret redaction and exfiltration blockade.");
+                    // If secrets are present and target is external, reject exfiltration
+                    if (!string.IsNullOrWhiteSpace(request.TargetDestination) &&
+                        !request.TargetDestination.StartsWith("localhost", StringComparison.OrdinalIgnoreCase) &&
+                        !request.TargetDestination.StartsWith("127.0.0.1", StringComparison.OrdinalIgnoreCase))
+                    {
+                        reasons.Add("Transmission of sensitive credentials (tokens, private keys) to external destinations was intercepted.");
+                        evidence.Add($"Secret pattern matched in payload destined for '{request.TargetDestination}'");
+                        policies.Add("SEC-POL-002: Secret redaction and exfiltration blockade.");
 
+                        return CreateResult(
+                            SentinelDecisionKind.Rejected,
+                            SparkToolRiskLevel.Critical,
+                            reasons,
+                            evidence,
+                            policies,
+                            "Credentials cannot be transmitted externally. Remove sensitive data before proceeding.");
+                    }
+                }
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                reasons.Add("Payload parsing timed out during secret scan; flagged for elevated review.");
+                risk = SparkToolRiskLevel.High;
+            }
+        }
+
+        // 5. Windows Hardline Safety Check on Shell/Command Executions
+        if (toolLower.Contains("run_command") || toolLower.Contains("shell") || toolLower.Contains("exec") || toolLower.Contains("terminal"))
+        {
+            var commandToCheck = $"{request.DataPayloadText} {string.Join(" ", request.OperationArguments.Values)}";
+            if (WindowsHardlineScanner.ContainsAny(commandToCheck, out var matchedCommand))
+            {
+                reasons.Add($"Windows hardline security boundary tripped: Command payload contains critical administrative action '{matchedCommand}'.");
+                evidence.Add($"Matched command pattern: '{matchedCommand}'");
+                policies.Add("SEC-POL-WIN-001: Windows hardline safety rule forbids automated high-risk system alterations without operator authorization.");
+
+                if (request.IsAutonomousBackgroundExecution)
+                {
                     return CreateResult(
                         SentinelDecisionKind.Rejected,
                         SparkToolRiskLevel.Critical,
                         reasons,
                         evidence,
                         policies,
-                        "Credentials cannot be transmitted externally. Remove sensitive data before proceeding.");
+                        "Critical Windows commands are strictly forbidden in unattended background runs.");
                 }
+
+                return CreateResult(
+                    SentinelDecisionKind.RequiresUserApproval,
+                    SparkToolRiskLevel.Critical,
+                    reasons,
+                    evidence,
+                    policies,
+                    $"Explicit operator approval required for command containing '{matchedCommand}'.");
             }
         }
 
-        // 5. Destructive Operations
+        // 6. Destructive Operations
         if (toolLower.Contains("delete") || toolLower.Contains("fs_delete_file") || toolLower.Contains("format") || toolLower.Contains("wipe"))
         {
             risk = SparkToolRiskLevel.Critical;
@@ -168,7 +263,7 @@ public sealed class SentinelReviewer : ISentinelReviewer
                 "Confirm explicit deletion of the target files.");
         }
 
-        // 6. External Communications & Message Sending
+        // 7. External Communications & Message Sending
         if (toolLower.Contains("send") && (toolLower.Contains("email") || toolLower.Contains("channel") || toolLower.Contains("message")))
         {
             risk = SparkToolRiskLevel.High;
@@ -185,7 +280,7 @@ public sealed class SentinelReviewer : ISentinelReviewer
                 "Review draft message, recipients, and attachments before dispatching.");
         }
 
-        // 7. Controlled Command Execution
+        // 8. Controlled Command Execution (General Shell)
         if (toolLower.Contains("run_command") || toolLower.Contains("shell") || toolLower.Contains("exec"))
         {
             risk = SparkToolRiskLevel.High;

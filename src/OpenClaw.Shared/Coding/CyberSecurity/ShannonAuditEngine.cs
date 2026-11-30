@@ -132,19 +132,59 @@ public sealed class ShannonAuditEngine
         UpdateAgentStatus("pre-recon", AuditAgentStatus.InProgress, "Mapping application architecture and entry points...");
 
         Log(AuditPhase.PreRecon, "pre-recon", $"Resolving target endpoint {session.TargetUrl} and mapping attack surface...");
-        await Task.Delay(300, ct); // Simulate initial probe step
 
-        // Check if local source code is available for static pre-recon
-        if (!string.IsNullOrEmpty(session.TargetRepository) && Directory.Exists(session.TargetRepository))
+        // Real static pre-reconnaissance over target repository
+        var discoveredFiles = new List<string>();
+        var routeHints = new List<string>();
+        var repoDir = !string.IsNullOrEmpty(session.TargetRepository) && Directory.Exists(session.TargetRepository)
+            ? session.TargetRepository
+            : (!string.IsNullOrEmpty(session.TargetUrl) && Directory.Exists(session.TargetUrl) ? session.TargetUrl : null);
+
+        if (repoDir != null)
         {
-            var sourceFiles = Directory.GetFiles(session.TargetRepository, "*.*", SearchOption.AllDirectories)
-                .Where(f => !f.Contains(".git") && !f.Contains("node_modules") && !f.Contains("bin") && !f.Contains("obj"))
-                .Take(100)
+            discoveredFiles = Directory.GetFiles(repoDir, "*.*", SearchOption.AllDirectories)
+                .Where(f => !f.Contains("\\.git\\") && !f.Contains("/.git/") &&
+                            !f.Contains("\\node_modules\\") && !f.Contains("/node_modules/") &&
+                            !f.Contains("\\bin\\") && !f.Contains("\\obj\\"))
+                .Take(250)
                 .ToList();
-            Log(AuditPhase.PreRecon, "pre-recon", $"Discovered {sourceFiles.Count} primary source files in target repository for SAST correlation.");
+
+            foreach (var f in discoveredFiles.Take(80))
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    var text = await File.ReadAllTextAsync(f, ct).ConfigureAwait(false);
+                    if (text.Contains("MapGet(") || text.Contains("MapPost(") || text.Contains("[HttpGet") ||
+                        text.Contains("app.get(") || text.Contains("app.post(") || text.Contains("@app.route"))
+                    {
+                        routeHints.Add(Path.GetRelativePath(repoDir, f));
+                    }
+                }
+                catch { }
+            }
+
+            Log(AuditPhase.PreRecon, "pre-recon", $"Mapped {discoveredFiles.Count} source files and {routeHints.Count} endpoint/controller files in '{repoDir}'.");
         }
 
-        UpdateAgentStatus("pre-recon", AuditAgentStatus.Completed, "Application entry points and route structures mapped.");
+        if (modelGenerator != null && (discoveredFiles.Count > 0 || !string.IsNullOrEmpty(session.TargetUrl)))
+        {
+            try
+            {
+                var summaryPrompt = $"Pre-Recon Security Surface Summary for target '{session.TargetUrl}'. " +
+                                    $"Source files: {discoveredFiles.Count}. Endpoint files: {string.Join(", ", routeHints.Take(15))}. " +
+                                    $"Identify top 3 attack surface priorities concisely.";
+                var aiNote = await modelGenerator(summaryPrompt).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(aiNote))
+                    Log(AuditPhase.PreRecon, "pre-recon", $"AI Surface Assessment: {aiNote.Trim().Split('\n')[0]}");
+            }
+            catch (Exception ex)
+            {
+                Log(AuditPhase.PreRecon, "pre-recon", $"AI pre-recon enrichment skipped: {ex.Message}", isWarning: true);
+            }
+        }
+
+        UpdateAgentStatus("pre-recon", AuditAgentStatus.Completed, $"Mapped {discoveredFiles.Count} files and {routeHints.Count} route entrypoints.");
     }
 
     private async Task ExecuteReconPhaseAsync(SecurityAuditSession session, Func<string, Task<string>>? modelGenerator, CancellationToken ct)
@@ -153,19 +193,21 @@ public sealed class ShannonAuditEngine
         PhaseChanged?.Invoke(this, session.Phase);
         UpdateAgentStatus("recon", AuditAgentStatus.InProgress, "Analyzing HTTP response headers, CORS policies, and cookies...");
 
-        Log(AuditPhase.Recon, "recon", "Analyzing security headers (HSTS, CSP, X-Frame-Options, Cookie flags)...");
-        await Task.Delay(300, ct);
+        Log(AuditPhase.Recon, "recon", "Analyzing security headers (HSTS, CSP, X-Frame-Options, CORS, Cookie flags)...");
 
-        // Perform safe health check / header probe if target is HTTP/HTTPS
         if (Uri.TryCreate(session.TargetUrl, UriKind.Absolute, out var targetUri) &&
             (targetUri.Scheme == Uri.UriSchemeHttp || targetUri.Scheme == Uri.UriSchemeHttps))
         {
             try
             {
-                using var response = await _httpClient.GetAsync(targetUri, ct);
-                var hasCsp = response.Headers.Contains("Content-Security-Policy");
+                using var response = await _httpClient.GetAsync(targetUri, ct).ConfigureAwait(false);
+                var hasCsp = response.Headers.Contains("Content-Security-Policy") || response.Content.Headers.Contains("Content-Security-Policy");
                 var hasHsts = response.Headers.Contains("Strict-Transport-Security");
-                Log(AuditPhase.Recon, "recon", $"Target responded with status {response.StatusCode}. CSP Header: {(hasCsp ? "Present" : "Missing")}, HSTS: {(hasHsts ? "Present" : "Missing")}.");
+                var hasXfo = response.Headers.Contains("X-Frame-Options");
+                var hasCorsWildcard = response.Headers.TryGetValues("Access-Control-Allow-Origin", out var corsVals) &&
+                                      corsVals.Any(v => v.Trim() == "*");
+                Log(AuditPhase.Recon, "recon",
+                    $"Target HTTP {(int)response.StatusCode}: CSP={(hasCsp ? "Present" : "Missing")}, HSTS={(hasHsts ? "Present" : "Missing")}, XFO={(hasXfo ? "Present" : "Missing")}, CORS*={(hasCorsWildcard ? "Wildcard" : "Restricted")}.");
             }
             catch (Exception ex)
             {
@@ -173,24 +215,34 @@ public sealed class ShannonAuditEngine
             }
         }
 
-        UpdateAgentStatus("recon", AuditAgentStatus.Completed, "Reconnaissance complete. Identified active endpoints and security headers.");
+        UpdateAgentStatus("recon", AuditAgentStatus.Completed, "Reconnaissance complete. Security headers and endpoints evaluated.");
     }
 
-    private async Task ExecuteVulnIdentificationPhaseAsync(SecurityAuditSession session, Func<string, Task<string>>? modelGenerator, CancellationToken ct)
+    private Task ExecuteVulnIdentificationPhaseAsync(SecurityAuditSession session, Func<string, Task<string>>? modelGenerator, CancellationToken ct)
     {
         session.Phase = AuditPhase.VulnIdentification;
         PhaseChanged?.Invoke(this, session.Phase);
 
-        var vulnAgents = new[] { "injection-vuln", "xss-vuln", "auth-vuln", "ssrf-vuln", "authz-vuln" };
-        foreach (var agentId in vulnAgents)
+        var vulnAgents = new[]
+        {
+            ("injection-vuln", VulnClass.Injection),
+            ("xss-vuln", VulnClass.Xss),
+            ("auth-vuln", VulnClass.Auth),
+            ("ssrf-vuln", VulnClass.Ssrf),
+            ("authz-vuln", VulnClass.Authz)
+        };
+
+        foreach (var (agentId, vulnClass) in vulnAgents)
         {
             if (ct.IsCancellationRequested) break;
 
-            UpdateAgentStatus(agentId, AuditAgentStatus.InProgress, "Scanning endpoints for vulnerable vectors...");
-            Log(AuditPhase.VulnIdentification, agentId, $"Analyzing routes and parameters for {agentId.Replace("-vuln", "")} anomalies...");
-            await Task.Delay(250, ct);
-            UpdateAgentStatus(agentId, AuditAgentStatus.Completed, "Scan complete.");
+            UpdateAgentStatus(agentId, AuditAgentStatus.InProgress, $"Scanning target for {vulnClass} vulnerability patterns...");
+            var candidates = CorrelateFindingsForClass(session, vulnClass);
+            Log(AuditPhase.VulnIdentification, agentId, $"Completed {vulnClass} scan: {candidates.Count} candidate issue(s) queued for verification.");
+            UpdateAgentStatus(agentId, AuditAgentStatus.Completed, $"Identified {candidates.Count} candidate(s).");
         }
+
+        return Task.CompletedTask;
     }
 
     private async Task ExecuteExploitationVerificationPhaseAsync(SecurityAuditSession session, Func<string, Task<string>>? modelGenerator, CancellationToken ct)
@@ -198,7 +250,7 @@ public sealed class ShannonAuditEngine
         session.Phase = AuditPhase.ExploitationVerification;
         PhaseChanged?.Invoke(this, session.Phase);
 
-        // In Shannon: Only vulnerabilities with verified proof-of-concept are admitted to the report.
+        // In Shannon: Only vulnerabilities with verified evidence / proof-of-concept are admitted to the report.
         var exploitAgents = new[]
         {
             ("injection-exploit", VulnClass.Injection),
@@ -213,18 +265,33 @@ public sealed class ShannonAuditEngine
         {
             if (ct.IsCancellationRequested) break;
 
-            UpdateAgentStatus(agentId, AuditAgentStatus.InProgress, "Executing proof-of-concept verification payload...");
-            await Task.Delay(250, ct);
-
-            // Check if model provides custom insights or perform rule-based findings correlation
+            UpdateAgentStatus(agentId, AuditAgentStatus.InProgress, $"Verifying {vulnClass} evidence & proof-of-concept...");
             var findingsForClass = CorrelateFindingsForClass(session, vulnClass);
+
+            if (modelGenerator != null && findingsForClass.Count > 0)
+            {
+                try
+                {
+                    var sample = findingsForClass[0];
+                    var triage = await modelGenerator(
+                        $"Verify security finding [{sample.CweId}] '{sample.Title}' at {sample.SourceFile}:{sample.SourceLine}. Evidence: {sample.RawPayload}. Give 1-sentence remediation priority."
+                    ).ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(triage))
+                        Log(AuditPhase.ExploitationVerification, agentId, $"AI Triage ({sample.Id}): {triage.Trim().Split('\n')[0]}");
+                }
+                catch { }
+            }
+
             foreach (var finding in findingsForClass)
             {
                 if (finding.Severity >= session.Options.MinSeverity && finding.Confidence >= session.Options.MinConfidence)
                 {
-                    session.Findings.Add(finding);
-                    FindingDiscovered?.Invoke(this, finding);
-                    Log(AuditPhase.ExploitationVerification, agentId, $"[VERIFIED {finding.Severity}] {finding.Id}: {finding.Title} on {finding.VulnerableEndpoint}");
+                    if (!session.Findings.Any(f => f.SourceFile == finding.SourceFile && f.SourceLine == finding.SourceLine && f.CweId == finding.CweId))
+                    {
+                        session.Findings.Add(finding);
+                        FindingDiscovered?.Invoke(this, finding);
+                        Log(AuditPhase.ExploitationVerification, agentId, $"[VERIFIED {finding.Severity}] {finding.Id}: {finding.Title} on {finding.VulnerableEndpoint}");
+                    }
                 }
             }
 
@@ -234,18 +301,17 @@ public sealed class ShannonAuditEngine
                 agentState.FindingsCount = findingsForClass.Count;
             }
 
-            UpdateAgentStatus(agentId, AuditAgentStatus.Completed, $"Verified {findingsForClass.Count} PoCs.");
+            UpdateAgentStatus(agentId, AuditAgentStatus.Completed, $"Verified {findingsForClass.Count} finding(s).");
         }
     }
 
-    private async Task ExecuteReportAuthoringPhaseAsync(SecurityAuditSession session, Func<string, Task<string>>? modelGenerator, CancellationToken ct)
+    private Task ExecuteReportAuthoringPhaseAsync(SecurityAuditSession session, Func<string, Task<string>>? modelGenerator, CancellationToken ct)
     {
         session.Phase = AuditPhase.ReportAuthoring;
         PhaseChanged?.Invoke(this, session.Phase);
         UpdateAgentStatus("report", AuditAgentStatus.InProgress, "Authoring executive summary, findings catalog, and SARIF output...");
 
         Log(AuditPhase.ReportAuthoring, "report", "Compiling verified exploitation evidence and remediation guidance...");
-        await Task.Delay(250, ct);
 
         session.ReportMarkdown = SecurityReportGenerator.GenerateMarkdownReport(session);
         if (session.Options.EmitSarif)
@@ -255,6 +321,7 @@ public sealed class ShannonAuditEngine
 
         UpdateAgentStatus("report", AuditAgentStatus.Completed, "Security reports generated in Markdown and SARIF format.");
         Log(AuditPhase.ReportAuthoring, "report", $"Generated security report with {session.TotalFindings} verified findings.");
+        return Task.CompletedTask;
     }
 
     private List<SecurityFinding> CorrelateFindingsForClass(SecurityAuditSession session, VulnClass vulnClass)

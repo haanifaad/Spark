@@ -21,7 +21,7 @@ public sealed class LayaModelRegistry
             DownloadSizeBytes: 840_000_000L, // ~840 MB
             ExtractedSizeBytes: 1_680_000_000L,
             MinimumRamBytes: 2_147_483_648L, // 2 GB
-            Sha256Checksum: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            Sha256Checksum: "PENDING_UPSTREAM_RELEASE_VERIFICATION",
             HuggingFaceRepo: "convaiinnovations/laya",
             Description: "High-speed reflex classification engine optimized for English text triage and safety evaluations.",
             IsRecommended: true
@@ -35,7 +35,7 @@ public sealed class LayaModelRegistry
             DownloadSizeBytes: 650_000_000L, // ~650 MB
             ExtractedSizeBytes: 1_300_000_000L,
             MinimumRamBytes: 1_610_612_736L, // 1.5 GB
-            Sha256Checksum: "d41d8cd98f00b204e9800998ecf8427e00000000000000000000000000000000",
+            Sha256Checksum: "PENDING_UPSTREAM_RELEASE_VERIFICATION",
             HuggingFaceRepo: "convaiinnovations/laya-multilingual",
             Description: "Zero-shot non-autoregressive decision engine supporting 100+ languages including Malayalam, Hindi, Spanish, and French.",
             IsRecommended: false
@@ -49,7 +49,7 @@ public sealed class LayaModelRegistry
             DownloadSizeBytes: 855_000_000L, // ~855 MB
             ExtractedSizeBytes: 1_710_000_000L,
             MinimumRamBytes: 2_147_483_648L, // 2 GB
-            Sha256Checksum: "a591a6d40bf420404a011733cfb7b190d62c65bf0bcda32b57b277d9ad9f146e",
+            Sha256Checksum: "PENDING_UPSTREAM_RELEASE_VERIFICATION",
             HuggingFaceRepo: "convaiinnovations/laya-typed-decisions",
             Description: "Fine-tuned checkpoint specifically optimized for complex tool gating, workflow orchestration, and safety guardrails.",
             IsRecommended: false
@@ -65,7 +65,7 @@ public sealed class LayaModelRegistry
         VerifiedModels.FirstOrDefault(m => m.IsRecommended) ?? VerifiedModels[0];
 
     /// <summary>
-    /// Checks if a specified model is downloaded and verified on disk.
+    /// Checks if a specified model is downloaded and contains genuine ONNX model weights on disk (excluding placeholders).
     /// </summary>
     public static bool IsModelDownloaded(string modelsDirectory, string modelId)
     {
@@ -76,10 +76,20 @@ public sealed class LayaModelRegistry
         if (!Directory.Exists(modelDir))
             return false;
 
-        // Verify required layout files
         var onnxFile = Path.Combine(modelDir, "model.onnx");
-        var configFile = Path.Combine(modelDir, "config.json");
-        return File.Exists(onnxFile) || File.Exists(configFile);
+        if (!File.Exists(onnxFile))
+            return false;
+
+        try
+        {
+            var fileInfo = new FileInfo(onnxFile);
+            // Real neural weights for ModernBERT / mmBERT are 500MB+. Exclude small placeholder text files.
+            return fileInfo.Length > 1024 * 1024;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     /// <summary>

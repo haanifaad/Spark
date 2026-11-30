@@ -9978,4 +9978,11 @@ Removê-la mesmo assim descarta todas as alterações não confirmadas na árvor
   <data name="Chat_Panel_ResizeHelp" xml:space="preserve"><value>Use as setas para a esquerda e para a direita para redimensionar. Home seleciona a largura mínima; End seleciona a largura máxima.</value></data>
   <data name="Chat_Panel_Back" xml:space="preserve"><value>Voltar à conversa</value></data>
   <data name="Chat_Panel_Show" xml:space="preserve"><value>Mostrar detalhes</value></data>
+  <data name="HubWindow_NavWork.Content" xml:space="preserve"><value>Divisão de Trabalho</value></data>
+  <data name="HubWindow_NavStudy.Content" xml:space="preserve"><value>Divisão de Estudo</value></data>
+  <data name="HubWindow_NavCreative.Content" xml:space="preserve"><value>Divisão Criativa</value></data>
+  <data name="HubWindow_NavVoiceMode.Content" xml:space="preserve"><value>Divisão Modo de Voz</value></data>
+  <data name="HubWindow_NavVoice.Content" xml:space="preserve"><value>Configurações de Voz</value></data>
+  <data name="HubWindow_NavVoiceModeSettings.Content" xml:space="preserve"><value>Configurações do Modo de Voz</value></data>
+  <data name="HubWindow_NavSandbox.Content" xml:space="preserve"><value>Área de segurança</value></data>
 </root>

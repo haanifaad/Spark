@@ -600,6 +600,11 @@ public sealed partial class ChatPage : Page
             new OpenClawTray.AppLogger(),
             nameof(OpenSessionCheckpoints));
 
+    private SparkDirectChatDataProvider? _directChatProvider;
+
+    internal SparkDirectChatDataProvider? DirectChatProvider =>
+        _directChatProvider ?? (ResolveChatProvider(CurrentApp) as SparkDirectChatDataProvider);
+
     private IChatDataProvider? ResolveChatProvider(App? app)
     {
         if (app?.ChatProvider is { } liveProvider)
@@ -625,6 +630,16 @@ public sealed partial class ChatPage : Page
             }
 
             return _accessibilityTestProvider ??= new AccessibilityChatDataProvider();
+        }
+
+        if (app?.Services is { } services)
+        {
+            return _directChatProvider ??= new SparkDirectChatDataProvider(
+                services.GetRequiredService<OpenClaw.Shared.Inference.ISparkInferenceEngine>(),
+                services.GetRequiredService<OpenClaw.Shared.Tools.ISparkToolRegistry>(),
+                action => DispatcherQueue.TryEnqueue(() => action()),
+                services.GetService<OpenClaw.Shared.Data.ISparkDatabaseService>(),
+                services.GetService<OpenClaw.Shared.Memory.ISparkMemoryStore>());
         }
 
         return null;

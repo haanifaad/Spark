@@ -90,6 +90,22 @@ public sealed partial class SparkAutonomousAgentPage : Page
                 {
                     TakeoverToggleButton.Content = vm.IsTakeoverActive ? "Release Takeover" : "Take Over";
                 }
+                else if (args.PropertyName == nameof(SparkAutonomousAgentViewModel.SelectedTaskResultSummary))
+                {
+                    TaskResultsBox.Text = vm.SelectedTaskResultSummary;
+                }
+                else if (args.PropertyName == nameof(SparkAutonomousAgentViewModel.BrowserStatusText))
+                {
+                    LiveBrowserStatusText.Text = vm.BrowserStatusText;
+                }
+                else if (args.PropertyName == nameof(SparkAutonomousAgentViewModel.BrowserSnapshotSummary))
+                {
+                    LiveBrowserSummaryBox.Text = vm.BrowserSnapshotSummary;
+                }
+                else if (args.PropertyName == nameof(SparkAutonomousAgentViewModel.BrowserScreenshotBase64))
+                {
+                    _ = UpdateBrowserScreenshotPreviewAsync(vm.BrowserScreenshotBase64);
+                }
                 else if (args.PropertyName == nameof(SparkAutonomousAgentViewModel.SelectedRoomTitle))
                 {
                     RoomChatHeader.Text = vm.SelectedRoomTitle;
@@ -385,6 +401,50 @@ public sealed partial class SparkAutonomousAgentPage : Page
             _viewModel.RoomMessageInput = RoomMessageTextBox.Text;
             RoomMessageTextBox.Text = string.Empty;
             await _viewModel.PostRoomMessageAsync();
+        }
+    }
+
+    private async void OnLiveBrowserGoClick(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel == null) return;
+        _viewModel.BrowserUrlInput = LiveBrowserUrlBox.Text;
+        await _viewModel.NavigateLiveBrowserAsync();
+    }
+
+    private async void OnLiveBrowserScreenshotClick(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel != null)
+            await _viewModel.CaptureLiveBrowserScreenshotAsync();
+    }
+
+    private async void OnLiveBrowserCloseClick(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel != null)
+            await _viewModel.CloseLiveBrowserAsync();
+    }
+
+    private async Task UpdateBrowserScreenshotPreviewAsync(string base64)
+    {
+        if (string.IsNullOrWhiteSpace(base64))
+        {
+            LiveBrowserScreenshotImage.Source = null;
+            LiveBrowserScreenshotImage.Visibility = Visibility.Collapsed;
+            return;
+        }
+        try
+        {
+            var bytes = Convert.FromBase64String(base64);
+            using var stream = new global::Windows.Storage.Streams.InMemoryRandomAccessStream();
+            await stream.WriteAsync(System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsBuffer(bytes));
+            stream.Seek(0);
+            var bmp = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
+            await bmp.SetSourceAsync(stream);
+            LiveBrowserScreenshotImage.Source = bmp;
+            LiveBrowserScreenshotImage.Visibility = Visibility.Visible;
+        }
+        catch
+        {
+            LiveBrowserScreenshotImage.Visibility = Visibility.Collapsed;
         }
     }
 }

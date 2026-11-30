@@ -67,6 +67,20 @@ public sealed record StudyDocument(
 }
 
 /// <summary>
+/// Verifiable citation linking a grounded factual answer chunk directly to source page and character offset.
+/// </summary>
+public sealed record StudyChunkCitation(
+    string DocumentId,
+    string ChunkId,
+    string DocumentTitle,
+    string? SectionTitle,
+    int PageNumber,
+    int CharStart,
+    int CharEnd,
+    double Score,
+    string? Snippet = null);
+
+/// <summary>
 /// Semantically coherent document segment retaining source provenance and page location.
 /// </summary>
 public sealed record DocumentChunk(
@@ -78,10 +92,16 @@ public sealed record DocumentChunk(
     string? SectionTitle,
     string Content,
     int TokenCount,
-    List<string>? Keywords = null
+    List<string>? Keywords = null,
+    float[]? Embedding = null,
+    int CharStart = 0,
+    int CharEnd = 0
 )
 {
     public List<string> Keywords { get; init; } = Keywords ?? [];
+    public float[]? Embedding { get; init; } = Embedding;
+    public int CharStart { get; init; } = CharStart;
+    public int CharEnd { get; init; } = CharEnd;
 }
 
 /// <summary>

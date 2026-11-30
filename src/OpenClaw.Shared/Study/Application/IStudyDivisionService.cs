@@ -32,6 +32,19 @@ public interface IStudyDivisionService
     IStudyResearchService Research { get; }
     OpenClaw.Shared.Study.Knowledge.StudyGroundedAnswerSynthesizer GroundedAI { get; }
 
+    // Phase 5 & 6 & 7: NotebookLM Systems & Studio & SPARK Learning
+    IStudyNotebookService Notebooks { get; }
+    IAudioOverviewService AudioOverview { get; }
+    IVideoOverviewService VideoOverview { get; }
+    IMindMapService MindMaps { get; }
+    IStudyGuideService StudyGuides { get; }
+    ISpacedRepetitionService Flashcards { get; }
+    IQuizService Quizzes { get; }
+    ISparkLearningService LearningSystem { get; }
+    StudyNotebook? ActiveNotebook { get; }
+    event EventHandler<StudyNotebook?>? ActiveNotebookChanged;
+    Task SetActiveNotebookAsync(string notebookId, string userId = "default", CancellationToken ct = default);
+
     StudyCourse? ActiveCourse { get; }
     StudySession? ActiveSession { get; }
 

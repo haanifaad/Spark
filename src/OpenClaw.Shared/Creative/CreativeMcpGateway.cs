@@ -114,8 +114,6 @@ public sealed class CreativeMcpGateway
             };
         }
 
-        await Task.Delay(100, cancellationToken); // Simulate fast tool invocation
-
         return new Dictionary<string, object?>
         {
             ["status"] = "success",

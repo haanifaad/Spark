@@ -60,6 +60,13 @@ public sealed class CodingFileOperationsEngine
                 $"Access denied: Path '{relativeOrAbsolutePath}' escapes workspace boundary '{_workspaceRoot}'.");
         }
 
+        // Reparse point (NTFS junction, symlink) check
+        if (OpenClaw.Shared.Tools.Filesystem.SparkFilesystemBoundary.IsReparsePointEscaping(fullPath, new[] { _workspaceRoot }, out var escapeReason))
+        {
+            throw new UnauthorizedAccessException(
+                $"Access denied: Path '{relativeOrAbsolutePath}' traverses forbidden reparse point: {escapeReason}");
+        }
+
         return fullPath;
     }
 

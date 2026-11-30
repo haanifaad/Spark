@@ -251,3 +251,122 @@ public class SparkBrowserDownloadTool : ISparkTool
         }
     }
 }
+
+/// <summary>
+/// Tool for real Playwright browser navigation, form interaction, clicking, and screenshot capture.
+/// </summary>
+public class SparkBrowserInteractTool : ISparkTool
+{
+    private readonly OpenClaw.Shared.Browser.ISparkBrowserWorker _browserWorker;
+    private readonly string _operation;
+
+    public SparkBrowserInteractTool(OpenClaw.Shared.Browser.ISparkBrowserWorker browserWorker, string operation)
+    {
+        _browserWorker = browserWorker ?? throw new ArgumentNullException(nameof(browserWorker));
+        _operation = operation.ToLowerInvariant();
+        Metadata = _operation switch
+        {
+            "open" => new SparkToolMetadata
+            {
+                Id = "browser_open_live",
+                Name = "Live Browser Open",
+                Description = "Opens a URL in a real Playwright Chromium browser and captures DOM text and screenshot.",
+                Category = SparkToolCategory.Browser,
+                RiskLevel = SparkToolRiskLevel.Medium,
+                RequiredPermissions = new List<string> { "network:outbound" },
+                DefaultTimeout = TimeSpan.FromSeconds(45),
+                InputSchemaJson = "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"}},\"required\":[\"url\"]}"
+            },
+            "click" => new SparkToolMetadata
+            {
+                Id = "browser_click",
+                Name = "Live Browser Click",
+                Description = "Clicks an element on the active browser page by CSS selector or visible text.",
+                Category = SparkToolCategory.Browser,
+                RiskLevel = SparkToolRiskLevel.High,
+                RequiredPermissions = new List<string> { "network:outbound" },
+                DefaultTimeout = TimeSpan.FromSeconds(30),
+                InputSchemaJson = "{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"isSelector\":{\"type\":\"boolean\"}},\"required\":[\"target\"]}"
+            },
+            "fill" => new SparkToolMetadata
+            {
+                Id = "browser_fill",
+                Name = "Live Browser Fill",
+                Description = "Fills a form input field on the active browser page.",
+                Category = SparkToolCategory.Browser,
+                RiskLevel = SparkToolRiskLevel.High,
+                RequiredPermissions = new List<string> { "network:outbound" },
+                DefaultTimeout = TimeSpan.FromSeconds(30),
+                InputSchemaJson = "{\"type\":\"object\",\"properties\":{\"field\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"},\"isSensitive\":{\"type\":\"boolean\"}},\"required\":[\"field\",\"value\"]}"
+            },
+            _ => new SparkToolMetadata
+            {
+                Id = "browser_screenshot",
+                Name = "Live Browser Screenshot",
+                Description = "Captures a live PNG screenshot and text snapshot of the active browser page.",
+                Category = SparkToolCategory.Browser,
+                RiskLevel = SparkToolRiskLevel.Low,
+                RequiredPermissions = new List<string>(),
+                DefaultTimeout = TimeSpan.FromSeconds(20),
+                InputSchemaJson = "{\"type\":\"object\",\"properties\":{}}"
+            }
+        };
+    }
+
+    public SparkToolMetadata Metadata { get; }
+
+    public async Task<SparkToolExecutionResponse> ExecuteAsync(
+        SparkToolExecutionRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            OpenClaw.Shared.Browser.SparkBrowserSessionSnapshot snap;
+            switch (_operation)
+            {
+                case "open":
+                {
+                    var url = request.GetArgument<string>("url") ?? string.Empty;
+                    snap = await _browserWorker.NavigateAsync(url, cancellationToken).ConfigureAwait(false);
+                    break;
+                }
+                case "click":
+                {
+                    var target = request.GetArgument<string>("target") ?? string.Empty;
+                    var isSelector = request.GetArgument<bool>("isSelector", false);
+                    if (_browserWorker is OpenClaw.Shared.Browser.PlaywrightBrowserWorker pw)
+                        snap = await pw.ClickAsync(target, isSelector, cancellationToken).ConfigureAwait(false);
+                    else
+                        return SparkToolExecutionResponse.Fail(Metadata.Id, "Active browser worker does not support interactive click.", Metadata.RiskLevel, TimeSpan.Zero);
+                    break;
+                }
+                case "fill":
+                {
+                    var field = request.GetArgument<string>("field") ?? string.Empty;
+                    var value = request.GetArgument<string>("value") ?? string.Empty;
+                    var isSensitive = request.GetArgument<bool>("isSensitive", false);
+                    snap = await _browserWorker.FillFieldAsync(field, value, isSensitive, cancellationToken).ConfigureAwait(false);
+                    break;
+                }
+                default:
+                    snap = await _browserWorker.CaptureLiveSnapshotAsync(cancellationToken).ConfigureAwait(false);
+                    break;
+            }
+
+            var preview = (_browserWorker as OpenClaw.Shared.Browser.PlaywrightBrowserWorker)?.LastTextPreview;
+            return SparkToolExecutionResponse.Ok(Metadata.Id, new
+            {
+                url = snap.ActiveUrl,
+                title = snap.PageTitle,
+                state = snap.State.ToString(),
+                actionDescription = snap.CurrentActionDescription,
+                hasScreenshot = !string.IsNullOrEmpty(snap.LatestScreenshotBase64),
+                textPreview = preview
+            }, Metadata.RiskLevel, TimeSpan.Zero);
+        }
+        catch (Exception ex)
+        {
+            return SparkToolExecutionResponse.Fail(Metadata.Id, ex.Message, Metadata.RiskLevel, TimeSpan.Zero);
+        }
+    }
+}

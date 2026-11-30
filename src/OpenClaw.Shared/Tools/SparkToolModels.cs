@@ -8,6 +8,16 @@ using System.Threading.Tasks;
 namespace OpenClaw.Shared.Tools;
 
 /// <summary>
+/// Execution lineage tracking for an agent turn or sub-task execution.
+/// </summary>
+public record ExecutionLineage(
+    string SessionId,
+    string RunId,
+    string? ParentRunId,
+    OpenClaw.Shared.Divisions.SparkDivision OriginMode,
+    int Depth);
+
+/// <summary>
 /// Operational risk classification for tools.
 /// </summary>
 public enum SparkToolRiskLevel
@@ -115,6 +125,12 @@ public class SparkToolExecutionRequest
     [JsonPropertyName("approvalId")]
     public string? ApprovalId { get; set; }
 
+    [JsonPropertyName("singleUseApprovalTicket")]
+    public string? SingleUseApprovalTicket { get; set; }
+
+    [JsonPropertyName("lineage")]
+    public ExecutionLineage? Lineage { get; set; }
+
     /// <summary>
     /// Helper to retrieve typed argument or default value.
     /// </summary>
@@ -178,6 +194,9 @@ public class SparkToolExecutionResponse
 
     [JsonPropertyName("duration")]
     public TimeSpan Duration { get; set; }
+
+    [JsonPropertyName("reversalOperationId")]
+    public string? ReversalOperationId { get; set; }
 
     [JsonPropertyName("executedAt")]
     public DateTimeOffset ExecutedAt { get; set; } = DateTimeOffset.UtcNow;

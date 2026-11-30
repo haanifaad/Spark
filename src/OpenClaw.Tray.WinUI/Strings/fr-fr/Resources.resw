@@ -9925,4 +9925,11 @@ La suppression forcée ignore toutes les modifications non validées de l'arbre 
   <data name="Chat_Panel_ResizeHelp" xml:space="preserve"><value>Utilisez les flèches gauche et droite pour redimensionner. Début sélectionne la largeur minimale ; Fin sélectionne la largeur maximale.</value></data>
   <data name="Chat_Panel_Back" xml:space="preserve"><value>Revenir à la conversation</value></data>
   <data name="Chat_Panel_Show" xml:space="preserve"><value>Afficher les détails</value></data>
+  <data name="HubWindow_NavWork.Content" xml:space="preserve"><value>Division Travail</value></data>
+  <data name="HubWindow_NavStudy.Content" xml:space="preserve"><value>Division Étude</value></data>
+  <data name="HubWindow_NavCreative.Content" xml:space="preserve"><value>Division Créative</value></data>
+  <data name="HubWindow_NavVoiceMode.Content" xml:space="preserve"><value>Division Mode Vocal</value></data>
+  <data name="HubWindow_NavVoice.Content" xml:space="preserve"><value>Paramètres Vocaux</value></data>
+  <data name="HubWindow_NavVoiceModeSettings.Content" xml:space="preserve"><value>Paramètres du Mode Vocal</value></data>
+  <data name="HubWindow_NavSandbox.Content" xml:space="preserve"><value>Bac à sable</value></data>
 </root>

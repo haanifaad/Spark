@@ -9925,4 +9925,11 @@
   <data name="Chat_Panel_ResizeHelp" xml:space="preserve"><value>使用左右方向鍵調整大小。Home 鍵選取最小寬度；End 鍵選取最大寬度。</value></data>
   <data name="Chat_Panel_Back" xml:space="preserve"><value>返回對話</value></data>
   <data name="Chat_Panel_Show" xml:space="preserve"><value>顯示詳細資料</value></data>
+  <data name="HubWindow_NavWork.Content" xml:space="preserve"><value>工作分支</value></data>
+  <data name="HubWindow_NavStudy.Content" xml:space="preserve"><value>學習分支</value></data>
+  <data name="HubWindow_NavCreative.Content" xml:space="preserve"><value>創意分支</value></data>
+  <data name="HubWindow_NavVoiceMode.Content" xml:space="preserve"><value>語音模式分支</value></data>
+  <data name="HubWindow_NavVoice.Content" xml:space="preserve"><value>語音設定</value></data>
+  <data name="HubWindow_NavVoiceModeSettings.Content" xml:space="preserve"><value>語音模式設定</value></data>
+  <data name="HubWindow_NavSandbox.Content" xml:space="preserve"><value>沙盒</value></data>
 </root>

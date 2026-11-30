@@ -195,8 +195,9 @@ public record class SettingsData
 
     /// <summary>
     /// Master switch for SPARK Decision Intelligence (Laya). When false, all subsystems fall back to traditional heuristics and cloud routing.
+    /// Default false until verified ONNX neural checkpoint is downloaded and configured.
     /// </summary>
-    public bool DecisionIntelligenceEnabled { get; set; } = true;
+    public bool DecisionIntelligenceEnabled { get; set; } = false;
 
     /// <summary>
     /// Selected Laya model checkpoint ("laya-english", "laya-multilingual", "laya-typed-decisions").

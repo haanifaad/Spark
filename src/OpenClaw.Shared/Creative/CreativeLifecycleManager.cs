@@ -232,7 +232,8 @@ public sealed class CreativeLifecycleManager
                 }
             }
 
-            // When no external standalone binary is present, activate the integrated native editing workspace inside SPARK
+            // If no compiled standalone ArtCraft binary is present, activate SPARK's integrated workspace
+            // for the application, enabling direct interactive editing inside SPARK without external dependencies or fake popups.
             return new CreativeLaunchResult
             {
                 Success = true,
@@ -243,7 +244,7 @@ public sealed class CreativeLifecycleManager
                 WorkingDirectory = Directory.Exists(sourcePath) ? sourcePath : AppContext.BaseDirectory,
                 IsManualEditingMode = isManualEditing,
                 IsIntegratedWorkspace = true,
-                Message = $"Connected to integrated {app.DisplayName} manual editing workspace in SPARK."
+                Message = $"Activated integrated native workspace for {app.DisplayName} in SPARK{(isManualEditing ? " (Manual Editing Mode)" : "")}."
             };
         }
         catch (Exception ex)

@@ -13,7 +13,8 @@ internal sealed record HubSearchTarget(HubSearchTargetKind Kind, string Value, s
 internal sealed record HubSearchItem(
     string Id, HubSearchGroup Group, string Title, string? Subtitle, string Icon,
     HubSearchTarget Target, string Keywords = "", string? DashboardPath = null,
-    bool ServerMatch = false, double Score = 0, DateTime? UpdatedAt = null)
+    bool ServerMatch = false, double Score = 0, DateTime? UpdatedAt = null,
+    string? CategoryTag = null, string? DivisionRequirement = null)
 {
     public bool OpensDashboard => Target.Kind == HubSearchTargetKind.Dashboard;
 }

@@ -1,16 +1,37 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
+using OpenClaw.Shared.Inference;
+using OpenClaw.Shared.Inference.Routing;
 using OpenClaw.Shared.Tools;
 
 namespace OpenClaw.Shared.Orchestration;
 
 /// <summary>
 /// Decomposes complex Malayalam and English instructions into structured, risk-classified operation steps.
+/// Uses ISparkInferenceEngine for intelligent multi-step planning when available, with deterministic bilingual fallback.
 /// </summary>
 public sealed class SparkTaskDecomposer : ITaskDecomposer
 {
-    public Task<List<SparkTaskStep>> DecomposeInstructionAsync(string taskId, string instruction, string language, ISparkToolRegistry? toolRegistry = null, CancellationToken ct = default)
+    private readonly ISparkInferenceEngine? _inference;
+
+    public SparkTaskDecomposer(ISparkInferenceEngine? inference = null)
+    {
+        _inference = inference;
+    }
+
+    public async Task<List<SparkTaskStep>> DecomposeInstructionAsync(string taskId, string instruction, string language, ISparkToolRegistry? toolRegistry = null, CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(instruction);
+
+        // Try LLM-powered structured decomposition when inference engine is injected
+        if (_inference != null)
+        {
+            var llmSteps = await TryDecomposeWithInferenceAsync(taskId, instruction, toolRegistry, ct).ConfigureAwait(false);
+            if (llmSteps is { Count: > 0 })
+            {
+                return llmSteps;
+            }
+        }
 
         var segments = SplitIntoLogicalSegments(instruction);
         var steps = new List<SparkTaskStep>(segments.Count);
@@ -24,7 +45,6 @@ public sealed class SparkTaskDecomposer : ITaskDecomposer
 
             var (toolName, risk, requiresApproval, defaultArgs) = ClassifySegment(trimmed);
 
-            // If a tool registry is provided and has metadata for this tool, reconcile risk and permissions
             if (toolRegistry != null)
             {
                 var tool = toolRegistry.GetTool(toolName);
@@ -49,7 +69,6 @@ public sealed class SparkTaskDecomposer : ITaskDecomposer
             });
         }
 
-        // Fallback: If no distinct steps were extracted, generate a default general reasoning/research step
         if (steps.Count == 0)
         {
             steps.Add(new SparkTaskStep
@@ -66,7 +85,96 @@ public sealed class SparkTaskDecomposer : ITaskDecomposer
             });
         }
 
-        return Task.FromResult(steps);
+        return steps;
+    }
+
+    private async Task<List<SparkTaskStep>?> TryDecomposeWithInferenceAsync(
+        string taskId,
+        string instruction,
+        ISparkToolRegistry? toolRegistry,
+        CancellationToken ct)
+    {
+        try
+        {
+            var availableTools = toolRegistry?.ListTools()
+                .Select(t => $"{t.Id}: {t.Description}")
+                .ToList() ?? [];
+
+            var sysPrompt = "You are SPARK's task planner. Decompose the user's goal into 1-6 concrete executable steps as a JSON array: " +
+                            "[{\"description\":\"...\",\"toolName\":\"...\",\"arguments\":{...}}]. " +
+                            $"Available tools: {string.Join("; ", availableTools)}. Output ONLY valid JSON array.";
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(12));
+
+            var res = await _inference!.CompleteChatAsync(new SparkInferenceRequest
+            {
+                Messages = [new SparkInferenceMessage("user", instruction)],
+                SystemPrompt = sysPrompt,
+                TaskCategory = SparkTaskCategory.ToolOrchestration,
+                PrivacyMode = SparkModelPrivacyMode.PreferLocal,
+                Temperature = 0.1,
+                MaxTokens = 1024,
+                TimeoutMs = 12000
+            }, timeoutCts.Token).ConfigureAwait(false);
+
+            if (!res.Success || string.IsNullOrWhiteSpace(res.Content)) return null;
+
+            var jsonMatch = Regex.Match(res.Content, @"\[[\s\S]*\]");
+            if (!jsonMatch.Success) return null;
+
+            using var doc = JsonDocument.Parse(jsonMatch.Value);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return null;
+
+            var steps = new List<SparkTaskStep>();
+            int idx = 1;
+            foreach (var item in doc.RootElement.EnumerateArray())
+            {
+                var desc = item.TryGetProperty("description", out var dEl) ? dEl.GetString() : null;
+                var toolName = item.TryGetProperty("toolName", out var tEl) ? tEl.GetString() : null;
+                if (string.IsNullOrWhiteSpace(desc) || string.IsNullOrWhiteSpace(toolName)) continue;
+
+                var args = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["instruction_clause"] = desc
+                };
+                if (item.TryGetProperty("arguments", out var argsEl) && argsEl.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var prop in argsEl.EnumerateObject())
+                    {
+                        args[prop.Name] = prop.Value.ValueKind switch
+                        {
+                            JsonValueKind.String => prop.Value.GetString(),
+                            JsonValueKind.Number => prop.Value.TryGetInt64(out var l) ? l : prop.Value.GetDouble(),
+                            JsonValueKind.True => true,
+                            JsonValueKind.False => false,
+                            _ => prop.Value.GetRawText()
+                        };
+                    }
+                }
+
+                var tool = toolRegistry?.GetTool(toolName);
+                var risk = tool?.Metadata.RiskLevel ?? (toolName.Contains("delete", StringComparison.OrdinalIgnoreCase) ? SparkToolRiskLevel.Critical : SparkToolRiskLevel.Low);
+                steps.Add(new SparkTaskStep
+                {
+                    StepId = Guid.NewGuid().ToString("N"),
+                    TaskId = taskId,
+                    Index = idx++,
+                    Description = desc,
+                    ToolName = tool != null ? tool.Metadata.Id : toolName,
+                    RiskClassification = risk,
+                    RequiresApproval = risk >= SparkToolRiskLevel.High,
+                    Status = SparkStepState.Pending,
+                    InputArguments = args
+                });
+            }
+
+            return steps.Count > 0 ? steps : null;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static List<string> SplitIntoLogicalSegments(string text)
@@ -186,7 +294,15 @@ public sealed class SparkTaskDecomposer : ITaskDecomposer
             return ("dev_git_status", SparkToolRiskLevel.Low, false, args);
         }
 
-        // 8. Browser / Search
+        // 8. Browser / Live Navigation / Search
+        if (lower.Contains("http://") || lower.Contains("https://") || lower.Contains("navigate")
+            || lower.Contains("open site") || lower.Contains("open website") || lower.Contains("visit "))
+        {
+            var urlMatch = System.Text.RegularExpressions.Regex.Match(segment, @"https?://[^\s""'<>]+", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            args["url"] = urlMatch.Success ? urlMatch.Value : "https://example.com";
+            return ("browser_open_live", SparkToolRiskLevel.Medium, false, args);
+        }
+
         if (lower.Contains("search") || lower.Contains("find") || lower.Contains("browse") || lower.Contains("കണ്ടെത്തൂ") || lower.Contains("തിരയുക"))
         {
             return ("browser_search", SparkToolRiskLevel.Low, false, args);

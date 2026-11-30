@@ -9926,4 +9926,11 @@ Als u de worktree toch verwijdert, gaan alle niet-doorgevoerde wijzigingen erin 
   <data name="Chat_Panel_ResizeHelp" xml:space="preserve"><value>Gebruik de pijltoetsen links en rechts om het formaat te wijzigen. Home kiest de minimale breedte; End kiest de maximale breedte.</value></data>
   <data name="Chat_Panel_Back" xml:space="preserve"><value>Terug naar gesprek</value></data>
   <data name="Chat_Panel_Show" xml:space="preserve"><value>Details weergeven</value></data>
+  <data name="HubWindow_NavWork.Content" xml:space="preserve"><value>Werk Divisie</value></data>
+  <data name="HubWindow_NavStudy.Content" xml:space="preserve"><value>Studie Divisie</value></data>
+  <data name="HubWindow_NavCreative.Content" xml:space="preserve"><value>Creatieve Divisie</value></data>
+  <data name="HubWindow_NavVoiceMode.Content" xml:space="preserve"><value>Spraakmodus Divisie</value></data>
+  <data name="HubWindow_NavVoice.Content" xml:space="preserve"><value>Spraakinstellingen</value></data>
+  <data name="HubWindow_NavVoiceModeSettings.Content" xml:space="preserve"><value>Spraakmodus Instellingen</value></data>
+  <data name="HubWindow_NavSandbox.Content" xml:space="preserve"><value>Sandbox</value></data>
 </root>

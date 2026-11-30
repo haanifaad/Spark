@@ -17,10 +17,13 @@ using OpenClaw.Shared.Inference.Routing;
 using OpenClaw.Shared.Media;
 using OpenClaw.Shared.Memory;
 using OpenClaw.Shared.Persona;
+using OpenClaw.Shared.Data;
+using OpenClaw.Shared.Security;
 using OpenClaw.Shared.Security.Approvals;
 using OpenClaw.Shared.Security.Audit;
 using OpenClaw.Shared.Security.Sentinel;
 using OpenClaw.Shared.Tools;
+using OpenClaw.Shared.Tools.Mcp;
 using OpenClaw.Shared.Tools.Reversal;
 using OpenClaw.Shared.Orchestration;
 using OpenClaw.Shared.Specialists.Finance;
@@ -101,6 +104,9 @@ internal static class AppServiceRegistration
         // Per-host-mount composer sessions borrow the dispatcher and settings store.
         services.AddSingleton<IChatComposerFactory, ChatComposerFactory>();
 
+        // SPARK Master Database Infrastructure
+        services.AddSingleton<OpenClaw.Shared.Data.ISparkDatabaseService, OpenClaw.Shared.Data.SparkDatabaseService>();
+
         // SPARK Division Infrastructure
         services.AddSingleton<IDivisionManager, DivisionManager>();
         services.AddSingleton<OpenClaw.Shared.VoiceMode.IVoiceModeDivisionService, OpenClaw.Shared.VoiceMode.VoiceModeDivisionService>();
@@ -108,35 +114,56 @@ internal static class AppServiceRegistration
         services.AddSingleton<OpenClaw.Shared.VoiceMode.IVoiceModeConfigurationService, OpenClaw.Shared.VoiceMode.VoiceModeConfigurationService>();
 
         // SPARK Autonomous Personal AI Agent infrastructure
-        services.AddSingleton<ISparkMemoryStore, SparkMemoryStore>();
+        services.AddSingleton<OpenClaw.Shared.Security.SparkCredentialVault>(_ => OpenClaw.Shared.Security.SparkCredentialVault.Default);
+        services.AddSingleton<TopicMemoryStore>();
+        services.AddSingleton<ISparkMemoryStore>(sp => new SparkMemoryStore(
+            null,
+            sp.GetService<OpenClaw.Shared.Data.ISparkDatabaseService>(),
+            sp.GetService<TopicMemoryStore>()));
         services.AddSingleton<ISparkPersonaManager, SparkPersonaManager>();
         services.AddSingleton<ISparkChannelCredentialStore, SparkChannelCredentialStore>();
         services.AddSingleton<ISparkChannelManager, SparkChannelManager>();
+        services.AddSingleton<ISparkModelRouter, SparkModelRouter>();
+        services.AddSingleton<ISparkInferenceEngine, SparkInferenceEngine>();
+        services.AddSingleton<ISparkBrowserWorker, PlaywrightBrowserWorker>();
+        services.AddSingleton<HmacApprovalGuard>();
         services.AddSingleton<ISparkToolRegistry>(sp =>
         {
             var sentinel = sp.GetService<ISentinelReviewer>();
-            var registry = new SparkToolRegistry(sentinel);
-            registry.RegisterStandardTools();
+            var browserWorker = sp.GetService<ISparkBrowserWorker>();
+            var reversal = sp.GetService<ISparkReversalManager>();
+            var hmacGuard = sp.GetService<HmacApprovalGuard>();
+            var audit = sp.GetService<ISparkAuditLogger>();
+            var db = sp.GetService<ISparkDatabaseService>();
+            var registry = new SparkToolRegistry(sentinel, reversal, hmacGuard, audit, db);
+            registry.RegisterStandardTools(filesystemBoundary: null, browserWorker: browserWorker);
             return registry;
         });
-        services.AddSingleton<ISparkModelRouter, SparkModelRouter>();
+        services.AddSingleton<SparkAgentLoop>();
         services.AddSingleton<ISparkApprovalManager, SparkApprovalManager>();
         services.AddSingleton<ISparkAuditLogger, SparkAuditLogger>();
         services.AddSingleton<ISparkMediaProcessor, SparkMediaProcessor>();
+        services.AddSingleton<ISparkMcpManager>(sp => new SparkMcpManager(
+            sp.GetRequiredService<ISparkToolRegistry>(),
+            sp.GetService<OpenClaw.Shared.Data.ISparkDatabaseService>(),
+            sp.GetService<OpenClaw.Shared.Security.SparkCredentialVault>()));
 
         // Five-Division Services & Cross-Division Coordination
         services.AddSingleton<ICodingDivisionService, CodingDivisionService>();
+        services.AddSingleton<OpenClaw.Shared.Study.Contracts.IStudyDataStore>(sp => new OpenClaw.Shared.Study.Infrastructure.StudyDataStore(null, sp.GetService<OpenClaw.Shared.Data.ISparkDatabaseService>()));
+        services.AddSingleton<OpenClaw.Shared.Study.Contracts.IStudySearchService>(sp => new OpenClaw.Shared.Study.Knowledge.StudySearchService(sp.GetRequiredService<OpenClaw.Shared.Study.Contracts.IStudyDataStore>(), sp.GetService<OpenClaw.Shared.Data.ISparkDatabaseService>()));
+        services.AddSingleton<OpenClaw.Shared.Study.Contracts.IStudyKnowledgeService, OpenClaw.Shared.Study.Knowledge.StudyKnowledgeService>();
+        services.AddSingleton<OpenClaw.Shared.Study.Contracts.IStudyDocumentIngestionService, OpenClaw.Shared.Study.Knowledge.StudyDocumentIngestionService>();
         services.AddSingleton<IStudyDivisionService, StudyDivisionService>();
         services.AddSingleton<ISparkDivisionCoordinator, SparkDivisionCoordinator>();
 
         // SPARK Autonomous Orchestration, Sentinel, Specialists, Financial & Background Autonomy
         services.AddSingleton<ITaskStateManager, SparkTaskStateManager>();
-        services.AddSingleton<ITaskDecomposer, SparkTaskDecomposer>();
+        services.AddSingleton<ITaskDecomposer>(sp => new SparkTaskDecomposer(sp.GetService<ISparkInferenceEngine>()));
         services.AddSingleton<ITaskPlanner, SparkTaskPlanner>();
         services.AddSingleton<ISentinelReviewer, SentinelReviewer>();
         services.AddSingleton<ISpendingLimitsEngine, SpendingLimitsEngine>();
         services.AddSingleton<ISparkReversalManager, SparkReversalManager>();
-        services.AddSingleton<ISparkBrowserWorker, SparkBrowserWorker>();
         services.AddSingleton<IResultVerifier, SparkResultVerifier>();
         services.AddSingleton<IAgentOrchestrator, SparkAgentOrchestrator>();
         services.AddSingleton<ISparkAutonomousScheduler, SparkAutonomousScheduler>();

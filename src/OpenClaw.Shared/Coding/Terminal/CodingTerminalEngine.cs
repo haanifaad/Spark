@@ -18,6 +18,8 @@ namespace OpenClaw.Shared.Coding.Terminal;
 public sealed class CodingTerminalEngine
 {
     private readonly string _workspaceRoot;
+    private string _currentWorkingDirectory;
+    private Process? _activeProcess;
     public const int DefaultTimeoutSeconds = 120;
     public const int MaxOutputLength = 30000;
 
@@ -29,12 +31,33 @@ public sealed class CodingTerminalEngine
     };
 
     public string WorkspaceRoot => _workspaceRoot;
-    public string WorkingDirectory => _workspaceRoot;
+    public string WorkingDirectory => _currentWorkingDirectory;
+    public string CurrentWorkingDirectory => _currentWorkingDirectory;
+    public bool IsProcessRunning => _activeProcess is { HasExited: false };
+
+    public event Action<string, bool>? OutputLineReceived;
 
     public CodingTerminalEngine(string workspaceRoot)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
         _workspaceRoot = Path.GetFullPath(workspaceRoot);
+        _currentWorkingDirectory = _workspaceRoot;
+    }
+
+    public void CancelRunningProcess()
+    {
+        try
+        {
+            var p = _activeProcess;
+            if (p != null && !p.HasExited)
+            {
+                p.Kill(entireProcessTree: true);
+            }
+        }
+        catch
+        {
+            // Ignore process already exited races
+        }
     }
 
     /// <summary>
@@ -82,8 +105,54 @@ public sealed class CodingTerminalEngine
             throw new InvalidOperationException($"Security Validation Failed: {reason}");
         }
 
+        var trimmedCmd = commandLine.Trim();
+        if (string.Equals(trimmedCmd, "pwd", StringComparison.OrdinalIgnoreCase))
+        {
+            OutputLineReceived?.Invoke(_currentWorkingDirectory, false);
+            return new CommandExecutionResult
+            {
+                Command = commandLine,
+                WorkingDirectory = _currentWorkingDirectory,
+                ExitCode = 0,
+                StandardOutput = _currentWorkingDirectory,
+                CombinedOutput = _currentWorkingDirectory,
+                WallTimeSeconds = 0
+            };
+        }
+
+        if (trimmedCmd.StartsWith("cd ", StringComparison.OrdinalIgnoreCase) || string.Equals(trimmedCmd, "cd", StringComparison.OrdinalIgnoreCase))
+        {
+            var arg = trimmedCmd.Length <= 2 ? "~" : trimmedCmd[2..].Trim().Trim('"', '\'');
+            try
+            {
+                var nextDir = arg is "~" or "/" or "\\"
+                    ? _workspaceRoot
+                    : Path.GetFullPath(Path.Combine(_currentWorkingDirectory, arg));
+                if (!nextDir.StartsWith(_workspaceRoot, StringComparison.OrdinalIgnoreCase))
+                {
+                    var err = $"Access Denied: Cannot leave workspace boundary '{_workspaceRoot}'.";
+                    OutputLineReceived?.Invoke(err, true);
+                    return new CommandExecutionResult { Command = commandLine, WorkingDirectory = _currentWorkingDirectory, ExitCode = 1, StandardError = err, CombinedOutput = err };
+                }
+                if (!Directory.Exists(nextDir))
+                {
+                    var err = $"Directory not found: {nextDir}";
+                    OutputLineReceived?.Invoke(err, true);
+                    return new CommandExecutionResult { Command = commandLine, WorkingDirectory = _currentWorkingDirectory, ExitCode = 1, StandardError = err, CombinedOutput = err };
+                }
+                _currentWorkingDirectory = nextDir;
+                OutputLineReceived?.Invoke(nextDir, false);
+                return new CommandExecutionResult { Command = commandLine, WorkingDirectory = _currentWorkingDirectory, ExitCode = 0, StandardOutput = nextDir, CombinedOutput = nextDir };
+            }
+            catch (Exception ex)
+            {
+                OutputLineReceived?.Invoke(ex.Message, true);
+                return new CommandExecutionResult { Command = commandLine, WorkingDirectory = _currentWorkingDirectory, ExitCode = 1, StandardError = ex.Message, CombinedOutput = ex.Message };
+            }
+        }
+
         var targetWorkDir = string.IsNullOrEmpty(relativeWorkDir)
-            ? _workspaceRoot
+            ? _currentWorkingDirectory
             : Path.GetFullPath(Path.Combine(_workspaceRoot, relativeWorkDir));
 
         // Ensure target directory doesn't escape workspace
@@ -129,6 +198,7 @@ public sealed class CodingTerminalEngine
                     stdoutBuilder.AppendLine(sanitized);
                     combinedBuilder.AppendLine(sanitized);
                 }
+                OutputLineReceived?.Invoke(sanitized, false);
             }
         };
 
@@ -142,6 +212,7 @@ public sealed class CodingTerminalEngine
                     stderrBuilder.AppendLine(sanitized);
                     combinedBuilder.AppendLine(sanitized);
                 }
+                OutputLineReceived?.Invoke(sanitized, true);
             }
         };
 
@@ -170,36 +241,44 @@ public sealed class CodingTerminalEngine
 
             try
             {
-                await process.WaitForExitAsync(linkedCts.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                bool timedOut = timeoutCts.IsCancellationRequested;
                 try
                 {
-                    if (!process.HasExited)
+                    await process.WaitForExitAsync(linkedCts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    bool timedOut = timeoutCts.IsCancellationRequested;
+                    try
                     {
-                        process.Kill(entireProcessTree: true);
+                        if (!process.HasExited)
+                        {
+                            process.Kill(entireProcessTree: true);
+                        }
                     }
-                }
-                catch
-                {
-                    // Ignore kill errors
-                }
+                    catch
+                    {
+                        // Ignore kill errors
+                    }
 
-                stopwatch.Stop();
-                var partial = combinedBuilder.ToString();
-                return new CommandExecutionResult
-                {
-                    Command = commandLine,
-                    WorkingDirectory = targetWorkDir,
-                    ExitCode = timedOut ? -1 : -2,
-                    CombinedOutput = partial + (timedOut ? $"\n[Execution timed out after {timeoutSeconds}s]" : "\n[Execution cancelled by user]"),
-                    StandardOutput = stdoutBuilder.ToString(),
-                    StandardError = stderrBuilder.ToString(),
-                    WallTimeSeconds = stopwatch.Elapsed.TotalSeconds,
-                    TimedOut = timedOut
-                };
+                    stopwatch.Stop();
+                    var partial = combinedBuilder.ToString();
+                    return new CommandExecutionResult
+                    {
+                        Command = commandLine,
+                        WorkingDirectory = targetWorkDir,
+                        ExitCode = timedOut ? -1 : -2,
+                        CombinedOutput = partial + (timedOut ? $"\n[Execution timed out after {timeoutSeconds}s]" : "\n[Execution cancelled by user]"),
+                        StandardOutput = stdoutBuilder.ToString(),
+                        StandardError = stderrBuilder.ToString(),
+                        WallTimeSeconds = stopwatch.Elapsed.TotalSeconds,
+                        TimedOut = timedOut
+                    };
+                }
+            }
+            finally
+            {
+                if (ReferenceEquals(_activeProcess, process))
+                    _activeProcess = null;
             }
 
             stopwatch.Stop();

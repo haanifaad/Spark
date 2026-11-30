@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using OpenClaw.Shared.Inference;
 using OpenClaw.Shared.Inference.Routing;
 using OpenClaw.Shared.Memory;
 using OpenClaw.Shared.Security.Approvals;
@@ -38,11 +39,15 @@ public sealed class StudyDivisionService : IStudyDivisionService, IDisposable
     private readonly IStudySearchService _search;
     private readonly IStudyResearchService _research;
     private readonly OpenClaw.Shared.Study.Knowledge.StudyGroundedAnswerSynthesizer _groundedAI;
+    private readonly IStudyNotebookService _notebooks;
+    private readonly StudioServices _studioServices;
+    private readonly ISparkLearningService _learningSystem;
     private readonly IDisposable? _messageSubscription;
     private readonly IDisposable? _progressSubscription;
 
     private StudyCourse? _activeCourse;
     private StudySession? _activeSession;
+    private StudyNotebook? _activeNotebook;
 
     public IStudyDataStore DataStore => _dataStore;
     public IStudyOrchestrator Orchestrator => _orchestrator;
@@ -62,6 +67,16 @@ public sealed class StudyDivisionService : IStudyDivisionService, IDisposable
     public IStudyResearchService Research => _research;
     public OpenClaw.Shared.Study.Knowledge.StudyGroundedAnswerSynthesizer GroundedAI => _groundedAI;
 
+    public IStudyNotebookService Notebooks => _notebooks;
+    public IAudioOverviewService AudioOverview => _studioServices;
+    public IVideoOverviewService VideoOverview => _studioServices;
+    public IMindMapService MindMaps => _studioServices;
+    public IStudyGuideService StudyGuides => _studioServices;
+    public ISpacedRepetitionService Flashcards => _studioServices;
+    public IQuizService Quizzes => _studioServices;
+    public ISparkLearningService LearningSystem => _learningSystem;
+
+    public StudyNotebook? ActiveNotebook => _activeNotebook;
     public StudyCourse? ActiveCourse => _activeCourse;
     public StudySession? ActiveSession => _activeSession;
 
@@ -69,12 +84,14 @@ public sealed class StudyDivisionService : IStudyDivisionService, IDisposable
     public event EventHandler<StudyProgress>? ProgressUpdated;
     public event EventHandler<StudyCourse?>? ActiveCourseChanged;
     public event EventHandler<StudySession?>? ActiveSessionChanged;
+    public event EventHandler<StudyNotebook?>? ActiveNotebookChanged;
 
     public StudyDivisionService(
         IStudyDataStore? dataStore = null,
         ISparkModelRouter? modelRouter = null,
         ISparkMemoryStore? memoryStore = null,
         ISparkApprovalManager? approvalManager = null,
+        ISparkInferenceEngine? inferenceEngine = null,
         IStudyEventBus? eventBus = null,
         IStudyTutorService? tutorService = null,
         IStudySkillRegistry? skillRegistry = null,
@@ -97,7 +114,7 @@ public sealed class StudyDivisionService : IStudyDivisionService, IDisposable
             _permissionManager,
             _eventBus);
 
-        _tutorService = tutorService ?? new StudyTutorService(modelRouter, intentRouter);
+        _tutorService = tutorService ?? new StudyTutorService(modelRouter, intentRouter, inferenceEngine);
 
         _skillRegistry = skillRegistry ?? new StudySkillRegistry(_dataStore);
         _toolRegistry = toolRegistry ?? new StudyToolRegistry(_permissionManager, _dataStore);
@@ -117,7 +134,10 @@ public sealed class StudyDivisionService : IStudyDivisionService, IDisposable
         _ingestion = new OpenClaw.Shared.Study.Knowledge.StudyDocumentIngestionService(_dataStore);
         _search = new OpenClaw.Shared.Study.Knowledge.StudySearchService(_dataStore);
         _research = new OpenClaw.Shared.Study.Research.StudyResearchService(_dataStore);
-        _groundedAI = new OpenClaw.Shared.Study.Knowledge.StudyGroundedAnswerSynthesizer(_search);
+        _notebooks = new StudyNotebookService(_dataStore);
+        _studioServices = new StudioServices(_dataStore, _notebooks, inferenceEngine);
+        _learningSystem = new SparkLearningService(_dataStore, inferenceEngine);
+        _groundedAI = new OpenClaw.Shared.Study.Knowledge.StudyGroundedAnswerSynthesizer(_search, inferenceEngine, _dataStore);
 
         _api = new StudyApiService(
             _dataStore,
@@ -166,6 +186,12 @@ public sealed class StudyDivisionService : IStudyDivisionService, IDisposable
             _activeCourse = courses[0];
             ActiveCourseChanged?.Invoke(this, _activeCourse);
         }
+    }
+
+    public async Task SetActiveNotebookAsync(string notebookId, string userId = "default", CancellationToken ct = default)
+    {
+        _activeNotebook = await _notebooks.GetNotebookAsync(notebookId, userId, ct);
+        ActiveNotebookChanged?.Invoke(this, _activeNotebook);
     }
 
     public async Task SetActiveCourseAsync(string courseId, string userId = "default", CancellationToken ct = default)

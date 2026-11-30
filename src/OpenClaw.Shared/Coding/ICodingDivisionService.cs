@@ -22,6 +22,7 @@ public interface ICodingDivisionService
     RepositoryAnalysis? CurrentAnalysis { get; }
     CodingSession? CurrentSession { get; }
     CodingAgentOrchestrator? CurrentOrchestrator { get; }
+    Terminal.CodingTerminalEngine? Terminal { get; }
 
     ShannonAuditEngine AuditEngine { get; }
     CraftEngine CraftEngine { get; }
@@ -36,6 +37,7 @@ public interface ICodingDivisionService
 
     Task<RepositoryAnalysis> OpenWorkspaceAsync(string workspaceRoot, CancellationToken ct = default);
     Task<CodingMessage> SendPromptAsync(string prompt, Func<string, Task<string>>? modelGenerator = null, CancellationToken ct = default);
+    Task<CodingMessage> SendAgenticPromptAsync(string prompt, OpenClaw.Shared.Inference.ISparkInferenceEngine inferenceEngine, string? preferredModelId = null, CancellationToken ct = default);
     Task<FileChangeRecord> EditFileAsync(string filePath, string oldString, string newString, bool replaceAll = false, CancellationToken ct = default);
     Task<CommandExecutionResult> ExecuteCommandAsync(string commandLine, string? workDir = null, CancellationToken ct = default);
     Task<TestRunSummary> RunTestsAsync(string? testCommand = null, CancellationToken ct = default);

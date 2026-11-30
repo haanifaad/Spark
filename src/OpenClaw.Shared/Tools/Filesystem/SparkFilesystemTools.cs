@@ -68,7 +68,64 @@ public class SparkFilesystemBoundary
             throw new UnauthorizedAccessException($"Path '{fullPath}' escapes authorized workspace boundaries.");
         }
 
+        // Check for reparse points (symlinks, junctions) escaping workspace
+        if (IsReparsePointEscaping(fullPath, _allowedRoots, out var escapeReason))
+        {
+            throw new UnauthorizedAccessException($"Path '{fullPath}' traverses forbidden reparse point: {escapeReason}");
+        }
+
         return fullPath;
+    }
+
+    public static bool IsReparsePointEscaping(string fullPath, IEnumerable<string> allowedRoots, out string? escapeReason)
+    {
+        var current = fullPath;
+        while (!string.IsNullOrEmpty(current))
+        {
+            if (File.Exists(current) || Directory.Exists(current))
+            {
+                try
+                {
+                    var attr = File.GetAttributes(current);
+                    if ((attr & FileAttributes.ReparsePoint) != 0)
+                    {
+                        FileSystemInfo fsi = (attr & FileAttributes.Directory) != 0
+                            ? new DirectoryInfo(current)
+                            : new FileInfo(current);
+
+                        var target = fsi.ResolveLinkTarget(returnFinalTarget: true);
+                        if (target != null)
+                        {
+                            var targetFull = Path.GetFullPath(target.FullName);
+                            bool targetWithinAllowed = allowedRoots.Any(r =>
+                                targetFull.StartsWith(r.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(targetFull, r, StringComparison.OrdinalIgnoreCase));
+
+                            if (!targetWithinAllowed)
+                            {
+                                escapeReason = $"Reparse point '{current}' resolves to '{targetFull}' outside allowed boundaries.";
+                                return true;
+                            }
+                        }
+                        else
+                        {
+                            escapeReason = $"Reparse point '{current}' cannot be resolved safely.";
+                            return true;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    escapeReason = $"Error inspecting reparse attributes on '{current}': {ex.Message}";
+                    return true;
+                }
+            }
+
+            current = Path.GetDirectoryName(current);
+        }
+
+        escapeReason = null;
+        return false;
     }
 }
 

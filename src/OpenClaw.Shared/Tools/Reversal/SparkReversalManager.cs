@@ -31,15 +31,35 @@ public sealed class SparkReversalManager : ISparkReversalManager
         var compensationArgs = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
 
         // If operation modifies or deletes an existing file, create an atomic backup copy
-        if ((toolName == "fs_write_file" || toolName == "fs_edit_file" || toolName == "fs_delete_file") &&
-            arguments.TryGetValue("path", out var pathObj) && pathObj is string filePath && File.Exists(filePath))
+        string? filePath = null;
+        if (arguments.TryGetValue("path", out var pathObj) && pathObj != null)
         {
-            backupPath = Path.Combine(_backupDirectory, $"{opId}_{Path.GetFileName(filePath)}");
-            File.Copy(filePath, backupPath, overwrite: true);
-            compensationTool = "fs_write_file";
-            compensationArgs["path"] = filePath;
-            compensationArgs["content"] = await File.ReadAllTextAsync(filePath, ct).ConfigureAwait(false);
-            reversibility = SparkToolReversibility.Reversible;
+            filePath = pathObj switch
+            {
+                string s => s,
+                JsonElement je when je.ValueKind == JsonValueKind.String => je.GetString(),
+                _ => pathObj.ToString()
+            };
+        }
+
+        if ((toolName == "fs_write_file" || toolName == "fs_edit_file" || toolName == "fs_delete_file") && !string.IsNullOrWhiteSpace(filePath))
+        {
+            if (File.Exists(filePath))
+            {
+                backupPath = Path.Combine(_backupDirectory, $"{opId}_{Path.GetFileName(filePath)}");
+                File.Copy(filePath, backupPath, overwrite: true);
+                compensationTool = "fs_write_file";
+                compensationArgs["path"] = filePath;
+                compensationArgs["content"] = await File.ReadAllTextAsync(filePath, ct).ConfigureAwait(false);
+                reversibility = SparkToolReversibility.Reversible;
+            }
+            else if (toolName == "fs_write_file")
+            {
+                // File did not exist prior to write; reversing it requires deleting the newly created file
+                compensationTool = "fs_delete_file";
+                compensationArgs["path"] = filePath;
+                reversibility = SparkToolReversibility.Reversible;
+            }
         }
         else if (toolName == "email_draft")
         {
@@ -78,11 +98,32 @@ public sealed class SparkReversalManager : ISparkReversalManager
             return false;
 
         // 1. If file backup exists, restore it directly
-        if (!string.IsNullOrEmpty(metadata.BackupFilePath) && File.Exists(metadata.BackupFilePath) &&
-            metadata.CompensationArguments.TryGetValue("path", out var targetPathObj) && targetPathObj is string targetPath)
+        if (metadata.CompensationArguments.TryGetValue("path", out var targetPathObj) && targetPathObj != null)
         {
-            File.Copy(metadata.BackupFilePath, targetPath, overwrite: true);
-            return true;
+            var targetPath = targetPathObj switch
+            {
+                string s => s,
+                JsonElement je when je.ValueKind == JsonValueKind.String => je.GetString(),
+                _ => targetPathObj.ToString()
+            };
+
+            if (!string.IsNullOrEmpty(targetPath))
+            {
+                if (!string.IsNullOrEmpty(metadata.BackupFilePath) && File.Exists(metadata.BackupFilePath))
+                {
+                    File.Copy(metadata.BackupFilePath, targetPath, overwrite: true);
+                    return true;
+                }
+
+                if (metadata.CompensationToolName == "fs_delete_file")
+                {
+                    if (File.Exists(targetPath))
+                    {
+                        File.Delete(targetPath);
+                    }
+                    return true;
+                }
+            }
         }
 
         // 2. If a compensation tool is defined, execute it via the tool registry

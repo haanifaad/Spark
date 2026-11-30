@@ -107,37 +107,43 @@ internal sealed record HubCommandContext(
 /// <summary>Centralizes Hub routes, command construction, page resolution, and command search.</summary>
 internal static class HubPageRegistry
 {
+    internal static (string TitleKey, string Icon) SearchPresentation(HubPageKind kind) => kind switch
+    {
+        HubPageKind.Connection => ("HubWindow_NavigationViewItem_88.Content", FluentIconCatalog.Plug),
+        HubPageKind.LocalAi => ("HubWindow_NavigationViewItem_LocalAi.Content", FluentIconCatalog.Inference),
+        HubPageKind.Sessions => ("HubWindow_NavigationViewItem_91.Content", FluentIconCatalog.Sessions),
+        HubPageKind.Dashboards => ("HubWindow_NavDashboards.Content", FluentIconCatalog.Dashboard),
+        HubPageKind.DefaultModel => ("HubWindow_NavigationViewItem_DefaultModel.Content", FluentIconCatalog.Settings),
+        HubPageKind.Cron => ("HubWindow_NavigationViewItem_124.Content", FluentIconCatalog.Cron),
+        HubPageKind.Workspace => ("WorkspacePage_TextBlock_22.Text", FluentIconCatalog.Workspace),
+        HubPageKind.Systems => ("HubWindow_NavigationViewItem_112.Content", FluentIconCatalog.Devices),
+        HubPageKind.Config => ("HubWindow_NavigationViewItem_118.Content", FluentIconCatalog.Settings),
+        HubPageKind.Usage => ("HubWindow_NavigationViewItem_121.Content", FluentIconCatalog.Money),
+        HubPageKind.Permissions => ("HubWindow_NavigationViewItem_136.Content", FluentIconCatalog.Permissions),
+        HubPageKind.Settings => ("HubWindow_NavigationViewItem_133.Content", FluentIconCatalog.Settings),
+        HubPageKind.About => ("HubWindow_AboutItem.Content", FluentIconCatalog.About),
+        HubPageKind.Notifications => ("Onboarding_Perm_Notifications", FluentIconCatalog.Notifications),
+        HubPageKind.Debug => ("HubWindow_NavigationViewItem_145.Content", FluentIconCatalog.Bug),
+        HubPageKind.Work => ("HubWindow_NavWork.Content", FluentIconCatalog.Workspace),
+        HubPageKind.Code => ("HubWindow_NavCode.Content", FluentIconCatalog.Develop),
+        HubPageKind.Study => ("HubWindow_NavStudy.Content", FluentIconCatalog.About),
+        HubPageKind.Creative => ("HubWindow_NavCreative.Content", FluentIconCatalog.Dashboard),
+        HubPageKind.Voice => ("HubWindow_NavVoice.Content", FluentIconCatalog.Voice),
+        HubPageKind.VoiceMode => ("HubWindow_NavVoiceMode.Content", FluentIconCatalog.VoiceAct),
+        HubPageKind.VoiceModeSettings => ("HubWindow_NavVoiceModeSettings.Content", FluentIconCatalog.Settings),
+        HubPageKind.Sandbox => ("HubWindow_NavSandbox.Content", FluentIconCatalog.Sandbox),
+        HubPageKind.AgentDashboard => ("Autonomous Personal Agent", FluentIconCatalog.Develop),
+        HubPageKind.ComputerUse => ("Computer Use Automation", FluentIconCatalog.Devices),
+        HubPageKind.DecisionIntelligence => ("Decision Intelligence", FluentIconCatalog.Inference),
+        _ => ("HubWindow_NavigationViewItem_133.Content", FluentIconCatalog.Settings)
+    };
+
     internal static (string TitleKey, string Icon) SearchPresentation(string tag) => tag switch
     {
         "chat" => ("HubWindow_NavigationViewItem_82.Content", FluentIconCatalog.Chat),
         "dashboard" => ("Search_Dashboard", FluentIconCatalog.Dashboard),
         "channels" => ("Search_Dashboard_Channels", FluentIconCatalog.Channels),
-        _ => ResolvePage(tag) switch
-        {
-            HubPageKind.Connection => ("HubWindow_NavigationViewItem_88.Content", FluentIconCatalog.Plug),
-            HubPageKind.LocalAi => ("HubWindow_NavigationViewItem_LocalAi.Content", FluentIconCatalog.Inference),
-            HubPageKind.Sessions => ("HubWindow_NavigationViewItem_91.Content", FluentIconCatalog.Sessions),
-            HubPageKind.Dashboards => ("HubWindow_NavDashboards.Content", FluentIconCatalog.Dashboard),
-            HubPageKind.DefaultModel => ("HubWindow_NavigationViewItem_DefaultModel.Content", FluentIconCatalog.Settings),
-            HubPageKind.Cron => ("HubWindow_NavigationViewItem_124.Content", FluentIconCatalog.Cron),
-            HubPageKind.Workspace => ("WorkspacePage_TextBlock_22.Text", FluentIconCatalog.Workspace),
-            HubPageKind.Systems => ("HubWindow_NavigationViewItem_112.Content", FluentIconCatalog.Devices),
-            HubPageKind.Config => ("HubWindow_NavigationViewItem_118.Content", FluentIconCatalog.Settings),
-            HubPageKind.Usage => ("HubWindow_NavigationViewItem_121.Content", FluentIconCatalog.Money),
-            HubPageKind.Permissions => ("HubWindow_NavigationViewItem_136.Content", FluentIconCatalog.Permissions),
-            HubPageKind.Settings => ("HubWindow_NavigationViewItem_133.Content", FluentIconCatalog.Settings),
-            HubPageKind.About => ("HubWindow_AboutItem.Content", FluentIconCatalog.About),
-            HubPageKind.Notifications => ("Onboarding_Perm_Notifications", FluentIconCatalog.Notifications),
-            HubPageKind.Debug => ("HubWindow_NavigationViewItem_145.Content", FluentIconCatalog.Bug),
-            HubPageKind.Work => ("WorkspacePage_TextBlock_22.Text", FluentIconCatalog.Workspace),
-            HubPageKind.Code => ("HubWindow_NavCode.Content", FluentIconCatalog.Develop),
-            HubPageKind.Study => ("HubWindow_AboutItem.Content", FluentIconCatalog.About),
-            HubPageKind.Creative => ("HubWindow_NavDashboards.Content", FluentIconCatalog.Dashboard),
-            HubPageKind.AgentDashboard => ("Autonomous Personal Agent", FluentIconCatalog.Develop),
-            HubPageKind.ComputerUse => ("Computer Use Automation", FluentIconCatalog.Devices),
-            HubPageKind.DecisionIntelligence => ("Decision Intelligence", FluentIconCatalog.Inference),
-            _ => throw new ArgumentException("No search presentation is registered for this destination.", nameof(tag))
-        }
+        _ => SearchPresentation(ResolvePage(tag) ?? HubPageKind.Settings)
     };
 
     internal static string GetNativeSetupPage(OpenClaw.SetupEngine.SetupNativeDestination destination) => destination switch
@@ -374,7 +380,6 @@ internal static class HubPageRegistry
             Format(context, "Command_GoToWorkspace_Title", context.CurrentAgentId),
             Get(context, "Command_GoToWorkspace_Subtitle"),
             HubCommandAction.Navigate($"agent:{context.CurrentAgentId}")));
-        AddNavigation(commands, context, "💻", "Command_GoToCode", "code");
         AddNavigation(commands, context, "📡", "Command_GoToChannels", "channels");
         AddNavigation(commands, context, "📡", "Command_GoToSystems", "systems");
         AddNavigation(commands, context, "📡", "Command_GoToConfig", "config");

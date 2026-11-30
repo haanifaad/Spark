@@ -221,5 +221,40 @@ public sealed class HubPageRegistryTests
             resources);
     }
 
+    [Theory]
+    [InlineData((int)HubPageKind.Connection)]
+    [InlineData((int)HubPageKind.LocalAi)]
+    [InlineData((int)HubPageKind.DefaultModel)]
+    [InlineData((int)HubPageKind.Systems)]
+    [InlineData((int)HubPageKind.Config)]
+    [InlineData((int)HubPageKind.Usage)]
+    [InlineData((int)HubPageKind.Permissions)]
+    [InlineData((int)HubPageKind.Voice)]
+    [InlineData((int)HubPageKind.Sandbox)]
+    [InlineData((int)HubPageKind.Settings)]
+    [InlineData((int)HubPageKind.About)]
+    [InlineData((int)HubPageKind.Notifications)]
+    [InlineData((int)HubPageKind.Debug)]
+    [InlineData((int)HubPageKind.Sessions)]
+    [InlineData((int)HubPageKind.Cron)]
+    [InlineData((int)HubPageKind.Workspace)]
+    [InlineData((int)HubPageKind.Dashboards)]
+    [InlineData((int)HubPageKind.Work)]
+    [InlineData((int)HubPageKind.Code)]
+    [InlineData((int)HubPageKind.Study)]
+    [InlineData((int)HubPageKind.Creative)]
+    [InlineData((int)HubPageKind.VoiceMode)]
+    [InlineData((int)HubPageKind.VoiceModeSettings)]
+    [InlineData((int)HubPageKind.AgentDashboard)]
+    [InlineData((int)HubPageKind.ComputerUse)]
+    [InlineData((int)HubPageKind.DecisionIntelligence)]
+    public void SearchPresentation_HandlesAll26Kinds_WithoutExceptions(int kindInt)
+    {
+        var presentation = HubPageRegistry.SearchPresentation((HubPageKind)kindInt);
+        Assert.False(string.IsNullOrWhiteSpace(presentation.TitleKey));
+        Assert.False(string.IsNullOrWhiteSpace(presentation.Icon));
+    }
+
     private static string? CommandValue(HubCommand command) => command.Action.Value;
 }
+

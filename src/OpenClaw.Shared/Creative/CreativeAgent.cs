@@ -232,6 +232,10 @@ public sealed class CreativeAgent
 
         try
         {
+            var requestedModel = !string.IsNullOrWhiteSpace(_currentModel) && !_currentModel.StartsWith("Auto", StringComparison.OrdinalIgnoreCase)
+                ? _currentModel
+                : "qwen2.5-coder:7b";
+
             using var ollama = new OllamaInferenceBackend();
             var systemPrompt = $"You are SPARK {appName} AI, an elite creative intelligence specialized in {app?.PrimaryCapability ?? "creative design"}. " +
                                $"Execute the creative skill '{matchedSkill.Name}' ({matchedSkill.CategoryTitle}). " +
@@ -239,7 +243,7 @@ public sealed class CreativeAgent
                                $"For vector or design tasks, output complete, valid SVG or structured markup. For writing or media tasks, output the complete creative work.";
 
             var chatRes = await ollama.ChatAsync(new LocalInferenceChatRequest(
-                Model: "spark-local-default",
+                Model: requestedModel,
                 Prompt: prompt,
                 System: systemPrompt,
                 Temperature: 0.7,
@@ -250,7 +254,7 @@ public sealed class CreativeAgent
             if (!string.IsNullOrWhiteSpace(chatRes.Response))
             {
                 generatedContent = chatRes.Response.Trim();
-                effectiveModel = chatRes.Model ?? selectedModel;
+                effectiveModel = chatRes.Model ?? requestedModel;
             }
         }
         catch (Exception ex)
@@ -272,9 +276,12 @@ public sealed class CreativeAgent
         result.AuditHistory.Add(audit);
 
         result.State = CreativeAgentExecutionState.Completed;
-        result.ResponseText = $"### SPARK {appName}: {matchedSkill.Name}\n\n" +
-                              $"**Skill**: `{matchedSkill.Name}` ({matchedSkill.CategoryTitle}) | **Model**: `{effectiveModel}`\n\n" +
-                              $"{generatedContent}";
+        result.ResponseText = $"### Execution Complete: {appName}\n\n" +
+                              $"**Applied Skill**: `{matchedSkill.Name}` ({matchedSkill.CategoryTitle})\n" +
+                              $"**Model Engine**: `{effectiveModel}`\n" +
+                              $"**Safety Tier**: `{tier}` (Auto-approved)\n\n" +
+                              $"{generatedContent}\n\n" +
+                              $"*You can select **Manual Editing** at any time to inspect the changes in the native editor.*";
 
         return result;
     }

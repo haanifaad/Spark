@@ -218,7 +218,6 @@ public sealed class CreativeProjectManager
 
         try
         {
-            await Task.Delay(150); // Simulate exchange engine pipeline
             if (File.Exists(sourceFilePath))
             {
                 File.Copy(sourceFilePath, outputPath, overwrite: true);

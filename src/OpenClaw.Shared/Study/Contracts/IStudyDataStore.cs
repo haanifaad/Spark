@@ -119,4 +119,20 @@ public interface IStudyDataStore
 
     Task<DocumentProcessingJob?> GetProcessingJobAsync(string jobId, string userId = "default", CancellationToken ct = default);
     Task SaveProcessingJobAsync(DocumentProcessingJob job, string userId = "default", CancellationToken ct = default);
+
+    // Notebooks & Studio Artifacts (NotebookLM architecture)
+    Task<IReadOnlyList<StudyNotebook>> ListNotebooksAsync(string userId = "default", CancellationToken ct = default);
+    Task<StudyNotebook?> GetNotebookAsync(string notebookId, string userId = "default", CancellationToken ct = default);
+    Task<StudyNotebook> SaveNotebookAsync(StudyNotebook notebook, string userId = "default", CancellationToken ct = default);
+    Task<bool> DeleteNotebookAsync(string notebookId, string userId = "default", CancellationToken ct = default);
+
+    Task<IReadOnlyList<StudyNotebookNote>> ListNotebookNotesAsync(string notebookId, string userId = "default", CancellationToken ct = default);
+    Task<StudyNotebookNote?> GetNotebookNoteAsync(string noteId, string userId = "default", CancellationToken ct = default);
+    Task<StudyNotebookNote> SaveNotebookNoteAsync(StudyNotebookNote note, string userId = "default", CancellationToken ct = default);
+    Task<bool> DeleteNotebookNoteAsync(string noteId, string userId = "default", CancellationToken ct = default);
+
+    Task<IReadOnlyList<StudioArtifact>> ListStudioArtifactsAsync(string notebookId, StudioArtifactKind? kind = null, string userId = "default", CancellationToken ct = default);
+    Task<StudioArtifact?> GetStudioArtifactAsync(string artifactId, string userId = "default", CancellationToken ct = default);
+    Task<StudioArtifact> SaveStudioArtifactAsync(StudioArtifact artifact, string userId = "default", CancellationToken ct = default);
+    Task<bool> DeleteStudioArtifactAsync(string artifactId, string userId = "default", CancellationToken ct = default);
 }

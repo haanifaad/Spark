@@ -1,25 +1,12 @@
 # Third-Party Software Notices and Licenses
 
-This project incorporates third-party open-source components and architecture patterns. Below are the notices, attributions, and license texts applicable to these components:
+This project incorporates third-party open-source components and architecture patterns under permissive licenses (MIT / Apache 2.0). All legacy copyleft and non-commercial runtimes have been completely purged from the codebase.
+
+Below are the notices, attributions, and license texts applicable to active components:
 
 ---
 
-## 1. Mark-LVII (Human Head 3D Avatar & Voice Architecture)
-
-- **Original Project:** Mark-LVII / MARK Personal AI Assistant
-- **Copyright:** (c) 2024-2026 Mark-LVII Authors & Contributors
-- **License:** Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0)
-- **Local License File:** [LICENSE_MARK_LVII](file:///C:/Intel/Spark/Spark-main/src/OpenClaw.Shared/VoiceMode/runtime/LICENSE_MARK_LVII)
-
-### Attribution Notice:
-The 3D facial geometry (`core/face_model.obj`), avatar mesh calculation (`core/avatar_mesh.py`), viseme mapping (`core/viseme.py`), avatar animator (`core/avatar.py`), and modular voice agent patterns used in SPARK's Voice Mode are derived from the Mark-LVII project under the terms of the Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0) License. For commercial use inquiries regarding Mark-LVII components, please consult the original authors.
-
-### Commercial Deployment Isolation (Safe Harbor):
-SPARK provides a fully modular runtime architecture. The core SPARK desktop environment, orchestration engine, speech synthesis/recognition pipelines, and tools are 100% open-source under the MIT License. The Mark-LVII 3D Face Avatar is maintained as an isolated visual plugin (`VisualMode: "3DFace"`). For commercial deployments, SPARK defaults to the native MIT-licensed "Arc Reactor" or "Minimal" visual modes, ensuring zero commercial IP encumbrance.
-
----
-
-## 2. Rea (Reverse Engineering & Clean-Room Architecture Specification)
+## 1. Rea (Reverse Engineering & Clean-Room Architecture Specification)
 
 - **Original Project:** Rea
 - **Copyright:** Copyright (c) 2025-2026 Rea Contributors
@@ -28,7 +15,7 @@ SPARK provides a fully modular runtime architecture. The core SPARK desktop envi
 
 ---
 
-## 3. Craft Anything (Autonomous Project Scaffolding & Output Detection)
+## 2. Craft Anything (Autonomous Project Scaffolding & Output Detection)
 
 - **Original Project:** Craft Anything
 - **Copyright:** Copyright (c) 2025-2026 Craft Anything Contributors
@@ -37,7 +24,7 @@ SPARK provides a fully modular runtime architecture. The core SPARK desktop envi
 
 ---
 
-## 4. CLI Anything (Agent-Native CLI Harness Registry & Safety Tiering)
+## 3. CLI Anything (Agent-Native CLI Harness Registry & Safety Tiering)
 
 - **Original Project:** CLI Anything
 - **Copyright:** Copyright (c) 2025-2026 CLI Anything Contributors
@@ -46,16 +33,15 @@ SPARK provides a fully modular runtime architecture. The core SPARK desktop envi
 
 ---
 
-## 5. Shannon (Autonomous Cybersecurity Audit & Vulnerability Assessment Pipeline)
+## 4. Shannon (Cybersecurity Audit & Vulnerability Assessment Workflow Specification)
 
-- **Original Project:** Shannon
-- **Copyright:** Copyright (c) 2025-2026 Keygraph, Inc. and Shannon Contributors
-- **License:** GNU Affero General Public License v3.0 (AGPL-3.0)
-- **Adapted Capabilities:** 5-phase security auditing pipeline (`pre-recon`, `recon`, `vuln-identification`, `exploit-verification`, `reporting`), specialized agent orchestration, "no exploit, no report" proof-of-concept verification doctrine, CWE taxonomy mapping, and Markdown/SARIF 2.1.0 report generation. Re-implemented natively in C# inside `OpenClaw.Shared.Coding.CyberSecurity` and invoked via `/cyber-security-audit`.
+- **Original Architecture Reference:** Shannon (Keygraph, Inc.)
+- **License of Upstream:** GNU Affero General Public License v3.0 (AGPL-3.0) — *Clean-Room Separation: Zero upstream code or binaries bundled*
+- **SPARK Implementation:** 100% clean-room C# (.NET 10) original implementation under MIT License in `OpenClaw.Shared.Coding.CyberSecurity`. Inspired by the 5-phase doctrine (`pre-recon`, `recon`, `vuln-identification`, `exploit-verification`, `reporting`), CWE taxonomy mapping, and SARIF 2.1.0 reporting.
 
 ---
 
-## 6. Laya (Non-Autoregressive Decision-Classification Engine)
+## 5. Laya (Non-Autoregressive Decision-Classification Engine)
 
 - **Original Project:** Laya
 - **Copyright:** Copyright (c) 2025-2026 Nandha Kishore Mukkunnoth / ConvAI Innovations

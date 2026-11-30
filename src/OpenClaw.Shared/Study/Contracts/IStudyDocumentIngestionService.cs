@@ -20,6 +20,26 @@ public interface IStudyDocumentIngestionService
     Task<StudyDocument> IngestContentAsync(string fileName, string format, string content, string userId = "default", string? collectionId = null, CancellationToken ct = default);
 
     /// <summary>
+    /// Ingests content from a live Web URL.
+    /// </summary>
+    Task<StudyDocument> IngestWebUrlAsync(string url, string? title = null, string userId = "default", string? collectionId = null, CancellationToken ct = default);
+
+    /// <summary>
+    /// Ingests transcript and metadata from a YouTube video URL.
+    /// </summary>
+    Task<StudyDocument> IngestYouTubeUrlAsync(string youtubeUrl, string? title = null, string userId = "default", string? collectionId = null, CancellationToken ct = default);
+
+    /// <summary>
+    /// Ingests raw copy-pasted text from the user.
+    /// </summary>
+    Task<StudyDocument> IngestPastedTextAsync(string title, string text, string userId = "default", string? collectionId = null, CancellationToken ct = default);
+
+    /// <summary>
+    /// Ingests an audio recording or lecture file with metadata.
+    /// </summary>
+    Task<StudyDocument> IngestAudioFileAsync(string filePath, string userId = "default", string? collectionId = null, CancellationToken ct = default);
+
+    /// <summary>
     /// Reprocesses an existing document (e.g. after extraction failure or updated chunking rules).
     /// </summary>
     Task<StudyDocument> ReprocessDocumentAsync(string documentId, string userId = "default", CancellationToken ct = default);
