@@ -699,7 +699,7 @@ public sealed class SparkMemoryStore : ISparkMemoryStore
             cmd.Parameters.AddWithValue("@content", record.Content);
             cmd.Parameters.AddWithValue("@md5_hash", md5);
             cmd.Parameters.AddWithValue("@trust_level", record.TrustLevel.ToString());
-            cmd.Parameters.AddWithValue("@entity_tags_json", JsonSerializer.Serialize(record.Tags, JsonOptions));
+            cmd.Parameters.AddWithValue("@entity_tags_json", JsonSerializer.Serialize(MemoryAclEvaluator.BuildDatabaseTagsWithAclMetadata(record), JsonOptions));
 
             byte[]? embBytes = null;
             if (record.Embedding is { Length: > 0 })
@@ -871,11 +871,7 @@ public sealed class SparkMemoryStore : ISparkMemoryStore
                 var parsedCat = Enum.TryParse<MemoryCategory>(catStr, out var c) ? c : MemoryCategory.GeneralFact;
                 var parsedTrust = Enum.TryParse<MemoryTrustLevel>(trustStr, out var tr) ? tr : MemoryTrustLevel.AgentSynthesized;
 
-                // TrustFloor filtering
-                if (filter?.TrustLevel != null && parsedTrust > filter.TrustLevel.Value)
-                {
-                    continue;
-                }
+                var (ownerMode, sharedWithModes, cleanTags) = MemoryAclEvaluator.ExtractAclMetadataFromTags(tags);
 
                 var rec = new MemoryRecord
                 {
@@ -885,13 +881,20 @@ public sealed class SparkMemoryStore : ISparkMemoryStore
                     Category = parsedCat,
                     Content = content,
                     TrustLevel = parsedTrust,
-                    Tags = tags,
+                    OwnerMode = ownerMode,
+                    SharedWithModes = sharedWithModes,
+                    Tags = cleanTags,
                     Embedding = embedding,
                     CreatedAt = created,
                     UpdatedAt = updated
                 };
 
-                loadedRecords.Add(StripIdentityKeysIfUntrusted(rec));
+                if (!MemoryAclEvaluator.IsRecordPermitted(rec, filter))
+                {
+                    continue;
+                }
+
+                loadedRecords.Add(MemoryAclEvaluator.SanitizeForCaller(rec));
             }
         }
 
@@ -965,19 +968,12 @@ public sealed class SparkMemoryStore : ISparkMemoryStore
         return denom == 0.0 ? 0.0 : dot / denom;
     }
 
-    private static MemoryRecord StripIdentityKeysIfUntrusted(MemoryRecord record)
-    {
-        if (record.TrustLevel != MemoryTrustLevel.UntrustedExternal) return record;
-        return record with
-        {
-            Tags = record.Tags.Where(t => !t.StartsWith("identity:", StringComparison.OrdinalIgnoreCase) && !t.StartsWith("user:", StringComparison.OrdinalIgnoreCase)).ToList()
-        };
-    }
-
     private static List<MemoryRecord> ApplyFilter(List<MemoryRecord> records, MemoryFilter? filter)
     {
         if (filter == null)
-            return records.Where(r => !r.IsArchived).Select(StripIdentityKeysIfUntrusted).ToList();
+            return records.Where(r => !r.IsArchived)
+                .Select(MemoryAclEvaluator.SanitizeForCaller)
+                .ToList();
 
         var query = records.AsEnumerable();
 
@@ -989,9 +985,6 @@ public sealed class SparkMemoryStore : ISparkMemoryStore
 
         if (filter.Category.HasValue)
             query = query.Where(r => r.Category == filter.Category.Value);
-
-        if (filter.TrustLevel.HasValue)
-            query = query.Where(r => r.TrustLevel <= filter.TrustLevel.Value);
 
         if (!string.IsNullOrWhiteSpace(filter.ProjectId))
             query = query.Where(r => string.Equals(r.ProjectId, filter.ProjectId, StringComparison.OrdinalIgnoreCase));
@@ -1008,7 +1001,10 @@ public sealed class SparkMemoryStore : ISparkMemoryStore
         if (filter.MinConfidence > 0)
             query = query.Where(r => r.Confidence >= filter.MinConfidence);
 
-        return query.Select(StripIdentityKeysIfUntrusted).ToList();
+        return query
+            .Where(r => MemoryAclEvaluator.IsRecordPermitted(r, filter))
+            .Select(MemoryAclEvaluator.SanitizeForCaller)
+            .ToList();
     }
 
     private static HashSet<string> ExtractTokens(string text)

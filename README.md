@@ -1,4 +1,4 @@
-﻿# SPARK — Native Windows AI Workstation & Autonomous Agent Hub
+﻿# SPARK - Native Windows AI Workstation & Autonomous Agent Hub
 
 <p align="center">
   <img src="docs/screenshots/00-Overview/spark-workspace-overview.png" alt="SPARK Workspace Overview" width="900" style="border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.15);" />
@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/haanifaad/Spark/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/Release-v1.0.0-blue?style=flat-square&logo=github" alt="Release v1.0.0"></a>
+  <a href="https://github.com/haanifaad/Spark/releases/tag/v1.0.1"><img src="https://img.shields.io/badge/Release-v1.0.1-blue?style=flat-square&logo=github" alt="Release v1.0.1"></a>
   <a href="https://dotnet.microsoft.com/download/dotnet/10.0"><img src="https://img.shields.io/badge/.NET-10.0-512bd4?style=flat-square&logo=dotnet" alt=".NET 10"></a>
   <a href="https://learn.microsoft.com/windows/apps/windows-app-sdk/"><img src="https://img.shields.io/badge/Windows%20App%20SDK-1.6%20%2F%20WinUI%203-0078d4?style=flat-square&logo=windows" alt="WinUI 3"></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-v22%20%7C%20v26-339933?style=flat-square&logo=node.js" alt="Node.js"></a>
@@ -22,7 +22,7 @@
 
 ## Table of Contents
 
-1. [Project Title — SPARK](#1-project-title--spark)
+1. [Project Title - SPARK](#1-project-title---spark)
 2. [Project Overview](#2-project-overview)
 3. [Project Vision and Objectives](#3-project-vision-and-objectives)
 4. [Key Features](#4-key-features)
@@ -52,7 +52,7 @@
 
 ---
 
-## 1. Project Title — SPARK
+## 1. Project Title - SPARK
 
 **SPARK** is a native Windows AI Workstation and Autonomous Agent Platform. It unifies conversational intelligence, multi-agent background automation, local GGUF inference, desktop computer control, and real-time voice communication into a single, cohesive, high-performance desktop environment built specifically for Windows 11 and Windows 10.
 
@@ -60,7 +60,7 @@
 
 ## 2. Project Overview
 
-SPARK bridges the gap between web-based LLM chat interfaces and true system-level agent execution. Unlike traditional web wrappers or electron-based apps, SPARK is engineered from the ground up as a native Windows client using **.NET 10** and **WinUI 3 (Windows App SDK 1.6)**, integrated with a managed, sandboxed **OpenClaw Gateway** running in an embedded Node.js process and a dedicated Python voice runtime daemon.
+SPARK bridges the gap between web-based LLM chat interfaces and true system-level agent execution. Unlike traditional web wrappers or electron-based apps, SPARK is engineered from the ground up as a native Windows client using **.NET 10** and **WinUI 3 (Windows App SDK)**, integrated with a managed, sandboxed **OpenClaw Gateway** running in an embedded Node.js process and a native C# voice runtime.
 
 SPARK organizes user workflows into **Five Specialized Divisions**:
 - **Chat**: General-purpose conversational intelligence with multi-model routing, reasoning effort selection, and session branching.
@@ -504,6 +504,26 @@ The resulting installer will be output directly to `C:\Users\PC\Documents\Spark\
 
 SPARK stores user settings securely in `%LOCALAPPDATA%\OpenClawTray\config\settings.json`. Sensitive API keys are protected using **Windows DPAPI (Data Protection API)** encryption.
 
+### Gateway Node Allowlist (`~/.openclaw/openclaw.json`)
+To enable Windows node capabilities on the OpenClaw Gateway, include `gateway.nodes.allowCommands` in your gateway config:
+
+```json
+{
+  "gateway": {
+    "nodes": {
+      "allowCommands": [
+        "canvas.present",
+        "canvas.navigate",
+        "canvas.eval",
+        "canvas.snapshot",
+        "screen.capture",
+        "system.run"
+      ]
+    }
+  }
+}
+```
+
 ### Supported Environment Variables
 You can optionally configure environment variables globally or within a local `.env` file:
 
@@ -658,16 +678,16 @@ The following matrix documents the verification status across SPARK's architectu
 
 SPARK is developed, maintained, and actively advanced by:
 
-- **Haani Faad** — *Project Lead & Principal Software Architect*
-- **Simin Ajmal** — *Project Contributor & AI Systems Engineer*
-- **Muhammed Yaseen** — *Project Contributor & Full-Stack Engineer*
-- **Najid** — *Project Contributor & QA / Testing Specialist*
+- **Haani Faad** - *Project Lead & Principal Software Architect*
+- **Simin Ajmal** - *Project Contributor & AI Systems Engineer*
+- **Muhammed Yaseen** - *Project Contributor & Full-Stack Engineer*
+- **Najid** - *Project Contributor & QA / Testing Specialist*
 
 ---
 
 ## 27. License
 
-This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
+This project is licensed under the **MIT License** - see the [LICENSE](LICENSE) file for details.
 
 ### Upstream Attribution & Open-Source Acknowledgments
 SPARK incorporates and adapts open-source architectural patterns from the **OpenClaw** project and **OpenClaw Windows Node** (`openclaw-windows-node`), published under the MIT License by the OpenClaw Foundation and its community contributors. All upstream copyrights, trademarks, and open-source license notices have been preserved in accordance with the MIT License.
@@ -677,5 +697,5 @@ See [docs/release/dependency-audit.md](docs/release/dependency-audit.md) and [Do
 ---
 
 <p align="center">
-  <strong>SPARK</strong> — <em>Empowering personal intelligence on Windows.</em>
+  <strong>SPARK</strong> - <em>Empowering personal intelligence on Windows.</em>
 </p>

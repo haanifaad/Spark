@@ -41,17 +41,29 @@ public sealed class VoiceModeDivisionService : IVoiceModeDivisionService, IDispo
     private readonly IPerceptionEngine? _perceptionEngine;
     private readonly SparkPersonalVocabulary _vocabulary = new();
     private readonly HttpClient _httpClient = new() { Timeout = TimeSpan.FromSeconds(15) };
-    private readonly SemaphoreSlim _runtimeLock = new(1, 1);
+    private readonly object _stateSyncLock = new();
+    private CancellationTokenSource? _activeInteractionCts;
 
     private ISparkInferenceEngine? _lazyInferenceEngine;
-    private bool _isInitialized;
-    private bool _isSleeping;
+    private volatile bool _isInitialized;
+    private volatile bool _isSleeping;
+    private string _currentVisualMode = "standard";
+    private string _currentModel = "models/gemini-2.5-flash-native-audio-preview-12-2025";
 
     public VoiceModeCapabilityGuard Guard => _guard;
     public bool IsRuntimeRunning => _isInitialized && !_isSleeping;
 
-    public string CurrentVisualMode { get; set; } = "standard";
-    public string CurrentModel { get; set; } = "models/gemini-2.5-flash-native-audio-preview-12-2025";
+    public string CurrentVisualMode
+    {
+        get { lock (_stateSyncLock) return _currentVisualMode; }
+        set { lock (_stateSyncLock) _currentVisualMode = value; }
+    }
+
+    public string CurrentModel
+    {
+        get { lock (_stateSyncLock) return _currentModel; }
+        set { lock (_stateSyncLock) _currentModel = value; }
+    }
 
     public event EventHandler<string>? OutputReceived;
     public event EventHandler<string>? ErrorReceived;
@@ -128,7 +140,6 @@ public sealed class VoiceModeDivisionService : IVoiceModeDivisionService, IDispo
     {
         await EnsureRuntimeStartedAsync(ct).ConfigureAwait(false);
 
-        await _runtimeLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             switch (command.ToLowerInvariant())
@@ -142,12 +153,20 @@ public sealed class VoiceModeDivisionService : IVoiceModeDivisionService, IDispo
 
                 case "get_state":
                 {
+                    string visualMode, model;
+                    bool sleeping;
+                    lock (_stateSyncLock)
+                    {
+                        visualMode = _currentVisualMode;
+                        model = _currentModel;
+                        sleeping = _isSleeping;
+                    }
                     var statePayload = new
                     {
                         success = true,
-                        visual_mode = CurrentVisualMode,
-                        model = CurrentModel,
-                        status = _isSleeping ? "sleeping" : "ready"
+                        visual_mode = visualMode,
+                        model = model,
+                        status = sleeping ? "sleeping" : "ready"
                     };
                     var stateJson = JsonSerializer.Serialize(statePayload);
                     OutputReceived?.Invoke(this, stateJson);
@@ -160,9 +179,10 @@ public sealed class VoiceModeDivisionService : IVoiceModeDivisionService, IDispo
                     {
                         CurrentVisualMode = newMode;
                     }
-                    var modeJson = JsonSerializer.Serialize(new { success = true, mode = CurrentVisualMode });
+                    var activeVisualMode = CurrentVisualMode;
+                    var modeJson = JsonSerializer.Serialize(new { success = true, mode = activeVisualMode });
                     OutputReceived?.Invoke(this, modeJson);
-                    return new VoiceModeCommandResult(true, CurrentVisualMode, null, modeJson);
+                    return new VoiceModeCommandResult(true, activeVisualMode, null, modeJson);
                 }
 
                 case "set_model":
@@ -171,19 +191,27 @@ public sealed class VoiceModeDivisionService : IVoiceModeDivisionService, IDispo
                     {
                         CurrentModel = newModel;
                     }
-                    var modelJson = JsonSerializer.Serialize(new { success = true, model = CurrentModel });
+                    var activeModel = CurrentModel;
+                    var modelJson = JsonSerializer.Serialize(new { success = true, model = activeModel });
                     OutputReceived?.Invoke(this, modelJson);
-                    return new VoiceModeCommandResult(true, CurrentModel, null, modelJson);
+                    return new VoiceModeCommandResult(true, activeModel, null, modelJson);
                 }
 
                 case "voice_interact":
                 {
                     var text = parameters != null && parameters.TryGetValue("text", out var tObj) ? tObj?.ToString() ?? string.Empty : string.Empty;
-                    return await ExecuteVoiceInteractionAsync(text, ct).ConfigureAwait(false);
+                    return await RunInterruptibleTurnAsync(turnCt => ExecuteVoiceInteractionAsync(text, turnCt), ct).ConfigureAwait(false);
                 }
 
                 case "interrupt_voice":
                 {
+                    CancellationTokenSource? previous;
+                    lock (_stateSyncLock)
+                    {
+                        previous = _activeInteractionCts;
+                        _activeInteractionCts = null;
+                    }
+                    try { previous?.Cancel(); } catch { }
                     const string interJson = "{\"success\":true,\"action\":\"interrupted\"}";
                     OutputReceived?.Invoke(this, interJson);
                     return new VoiceModeCommandResult(true, "Playback interrupted", null, interJson);
@@ -230,7 +258,7 @@ public sealed class VoiceModeDivisionService : IVoiceModeDivisionService, IDispo
                 case "visual_qa":
                 {
                     var query = parameters != null && parameters.TryGetValue("query", out var qObj) ? qObj?.ToString() ?? "What is on the screen?" : "What is on the screen?";
-                    return await ExecuteVisualQAInternalAsync(query, ct).ConfigureAwait(false);
+                    return await RunInterruptibleTurnAsync(turnCt => ExecuteVisualQAInternalAsync(query, turnCt), ct).ConfigureAwait(false);
                 }
 
                 case "load_memory":
@@ -248,14 +276,14 @@ public sealed class VoiceModeDivisionService : IVoiceModeDivisionService, IDispo
                 {
                     var path = parameters != null && parameters.TryGetValue("file_path", out var fObj) ? fObj?.ToString() ?? string.Empty : string.Empty;
                     var query = parameters != null && parameters.TryGetValue("query", out var qfObj) ? qfObj?.ToString() ?? "summarize" : "summarize";
-                    return await ExecuteProcessFileInternalAsync(path, query, ct).ConfigureAwait(false);
+                    return await RunInterruptibleTurnAsync(turnCt => ExecuteProcessFileInternalAsync(path, query, turnCt), ct).ConfigureAwait(false);
                 }
 
                 case "email_assistant":
                 {
                     var action = parameters != null && parameters.TryGetValue("action", out var eAct) ? eAct?.ToString() ?? "draft" : "draft";
                     var prompt = parameters != null && parameters.TryGetValue("prompt", out var epObj) ? epObj?.ToString() ?? string.Empty : string.Empty;
-                    return await ExecuteEmailAssistantInternalAsync(action, prompt, ct).ConfigureAwait(false);
+                    return await RunInterruptibleTurnAsync(turnCt => ExecuteEmailAssistantInternalAsync(action, prompt, turnCt), ct).ConfigureAwait(false);
                 }
 
                 case "send_message":
@@ -281,25 +309,54 @@ public sealed class VoiceModeDivisionService : IVoiceModeDivisionService, IDispo
 
                 case "get_task_status":
                 {
-                    var taskId = parameters != null && parameters.TryGetValue("task_id", out var tId) ? tId?.ToString() ?? "task-001" : "task-001";
-                    return new VoiceModeCommandResult(true, $"Task {taskId} is currently active and running in the background.", null, "{\"status\":\"running\"}");
+                    var taskId = parameters != null && parameters.TryGetValue("task_id", out var tId) ? tId?.ToString() ?? string.Empty : string.Empty;
+                    return new VoiceModeCommandResult(false, null, $"Autonomous task status lookup for '{taskId}' requires connecting to Work division scheduler.", null);
                 }
 
                 default:
                 {
                     // Fallback to voice interaction
-                    return await ExecuteVoiceInteractionAsync(command, ct).ConfigureAwait(false);
+                    return await RunInterruptibleTurnAsync(turnCt => ExecuteVoiceInteractionAsync(command, turnCt), ct).ConfigureAwait(false);
                 }
             }
+        }
+        catch (OperationCanceledException)
+        {
+            return new VoiceModeCommandResult(false, "Voice interaction interrupted.", "Cancelled", null);
         }
         catch (Exception ex)
         {
             LogMessageAppended?.Invoke(this, $"[VoiceMode Error] {ex.Message}");
             return new VoiceModeCommandResult(false, null, ex.Message, null);
         }
+    }
+
+    private async Task<VoiceModeCommandResult> RunInterruptibleTurnAsync(
+        Func<CancellationToken, Task<VoiceModeCommandResult>> action,
+        CancellationToken ct)
+    {
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        CancellationTokenSource? previous;
+        lock (_stateSyncLock)
+        {
+            previous = _activeInteractionCts;
+            _activeInteractionCts = linkedCts;
+        }
+        try { previous?.Cancel(); } catch { }
+
+        try
+        {
+            return await action(linkedCts.Token).ConfigureAwait(false);
+        }
         finally
         {
-            _runtimeLock.Release();
+            lock (_stateSyncLock)
+            {
+                if (ReferenceEquals(_activeInteractionCts, linkedCts))
+                {
+                    _activeInteractionCts = null;
+                }
+            }
         }
     }
 
@@ -442,11 +499,11 @@ public sealed class VoiceModeDivisionService : IVoiceModeDivisionService, IDispo
             else
             {
                 var errorNotice = !string.IsNullOrEmpty(completion.ErrorMessage)
-                    ? $"AI inference notice: {completion.ErrorMessage}"
-                    : "I am ready and listening. Please configure your Gemini, OpenAI, or Claude API key in Settings, or run Ollama locally for offline AI.";
+                    ? completion.ErrorMessage
+                    : "AI inference unavailable. Configure a provider key in Default Model Settings or start local Ollama.";
 
-                LogMessageAppended?.Invoke(this, $"[Voice Assistant Notice] {errorNotice}");
-                return new VoiceModeCommandResult(true, errorNotice, null, JsonSerializer.Serialize(new { result = errorNotice }));
+                LogMessageAppended?.Invoke(this, $"[Voice Assistant Error] {errorNotice}");
+                return new VoiceModeCommandResult(false, null, errorNotice, null);
             }
         }
         catch (Exception ex)
@@ -565,7 +622,7 @@ public sealed class VoiceModeDivisionService : IVoiceModeDivisionService, IDispo
                 }
             }
 
-            return new VoiceModeCommandResult(true, "Screen capture triggered.", null, "{\"success\":true}");
+            return new VoiceModeCommandResult(false, null, "Desktop screenshot operator is not initialized in this host.", null);
         }
         catch (Exception ex)
         {
@@ -605,7 +662,7 @@ public sealed class VoiceModeDivisionService : IVoiceModeDivisionService, IDispo
                 }
             }
 
-            return new VoiceModeCommandResult(true, $"Visual scan complete. Active desktop displays normal application windows.", null, "{\"success\":true}");
+            return new VoiceModeCommandResult(false, null, "Screen perception or vision inference failed. Verify screen permissions and configure a vision-capable model.", null);
         }
         catch (Exception ex)
         {
@@ -685,8 +742,11 @@ public sealed class VoiceModeDivisionService : IVoiceModeDivisionService, IDispo
             };
 
             var res = await engine.CompleteChatAsync(req, ct).ConfigureAwait(false);
-            var reply = res.Success ? res.Content : $"Analyzed {Path.GetFileName(path)} ({info.Length} bytes).";
-            return new VoiceModeCommandResult(true, reply, null, JsonSerializer.Serialize(new { file = path, size = info.Length, summary = reply }));
+            if (!res.Success || string.IsNullOrWhiteSpace(res.Content))
+            {
+                return new VoiceModeCommandResult(false, null, res.ErrorMessage ?? $"Failed to analyze {Path.GetFileName(path)} via AI inference.", null);
+            }
+            return new VoiceModeCommandResult(true, res.Content, null, JsonSerializer.Serialize(new { file = path, size = info.Length, summary = res.Content }));
         }
         catch (Exception ex)
         {
@@ -707,8 +767,11 @@ public sealed class VoiceModeDivisionService : IVoiceModeDivisionService, IDispo
         };
 
         var res = await engine.CompleteChatAsync(req, ct).ConfigureAwait(false);
-        var draft = res.Success ? res.Content : $"Subject: Regarding {prompt}\n\nDear recipient,\n\nThis is a draft message regarding {prompt}.\n\nBest regards,\nSPARK User";
-        return new VoiceModeCommandResult(true, $"Email draft prepared:\n\n{draft}", null, JsonSerializer.Serialize(new { action = "draft", draft }));
+        if (!res.Success || string.IsNullOrWhiteSpace(res.Content))
+        {
+            return new VoiceModeCommandResult(false, null, res.ErrorMessage ?? "Email drafting model unavailable.", null);
+        }
+        return new VoiceModeCommandResult(true, $"Email draft prepared:\n\n{res.Content}", null, JsonSerializer.Serialize(new { action = "draft", draft = res.Content }));
     }
 
     private VoiceModeCommandResult ExecuteSendMessageInternal(string receiver, string messageText, string platform)
@@ -856,7 +919,13 @@ public sealed class VoiceModeDivisionService : IVoiceModeDivisionService, IDispo
     public void Dispose()
     {
         ShutdownRuntime();
+        CancellationTokenSource? activeCts;
+        lock (_stateSyncLock)
+        {
+            activeCts = _activeInteractionCts;
+            _activeInteractionCts = null;
+        }
+        try { activeCts?.Cancel(); activeCts?.Dispose(); } catch { }
         _httpClient.Dispose();
-        _runtimeLock.Dispose();
     }
 }

@@ -31,16 +31,16 @@
     <OpenClawVCRuntimeFiles Include="$(OpenClawVCRuntimePackageRoot)x64\*.dll" />
   </ItemGroup>
 
-  <!-- Publish-time resolution: prefer the Visual Studio install, fall back to NuGet with a warning if not strictly required. -->
+  <!-- Publish-time resolution: require VS CRT or compatible System32 >= 14.38 CRT (never ship 14.29). -->
   <Target Name="ResolveOpenClawVCRuntimeFromVSInstall"
           Condition="'$(OpenClawVCRuntimeArch)' != ''"
           DependsOnTargets="LocateOpenClawVCRuntimeFromVSInstall">
 
-    <Warning Condition="!Exists('$(OpenClawVsWherePath)') or '$(OpenClawVsInstallRoot)' == '' or '@(OpenClawVSVCRuntimeFiles)' == ''"
-             Code="OPENCLAW0001"
-             Text="Visual Studio C++ Redistributable was not found via vswhere; falling back to bundled VCRuntime.CefSharp.140 package DLLs for publishing." />
+    <Error Condition="'@(OpenClawVSVCRuntimeFiles)' == ''"
+           Code="OPENCLAW0001"
+           Text="No compatible Visual Studio or System32 VC++ Redistributable at or above $(OpenClawVCRuntimeMinimumVersion) was found for $(OpenClawVCRuntimeArch). Install 'C++ Redistributable Update' (Microsoft.VisualStudio.Component.VC.Redist.14.Latest) or ensure VC++ Redistributable 14.38+ is installed." />
 
-    <!-- Replace the NuGet-sourced x64 items so publish always ships the VS install's DLLs when available. -->
+    <!-- Replace the NuGet-sourced x64 items so publish always ships >= 14.38 Microsoft CRT DLLs. -->
     <ItemGroup Condition="'@(OpenClawVSVCRuntimeFiles)' != ''">
       <OpenClawVCRuntimeFiles Remove="@(OpenClawVCRuntimeFiles)" />
       <OpenClawVCRuntimeFiles Include="@(OpenClawVSVCRuntimeFiles)" />

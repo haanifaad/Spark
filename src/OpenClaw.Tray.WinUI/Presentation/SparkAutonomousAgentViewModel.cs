@@ -545,6 +545,8 @@ internal sealed class SparkAutonomousAgentViewModel : INavigationAware, IDisposa
 
         try
         {
+            if (_taskStateManager != null)
+                await _taskStateManager.RecoverInterruptedTasksAsync("user_default");
             await LoadTasksAsync();
             RefreshBackgroundWorkerStatus();
             await RefreshSpendingSummaryAsync();
@@ -917,9 +919,9 @@ internal sealed class SparkAutonomousAgentViewModel : INavigationAware, IDisposa
         var filtered = TaskFilter switch
         {
             "Active" => allTasks.Where(t => t.Status is SparkTaskState.Received or SparkTaskState.Interpreting or SparkTaskState.Planning or SparkTaskState.Ready or SparkTaskState.Executing or SparkTaskState.Reviewing or SparkTaskState.Verifying),
-            "WaitingForApproval" => allTasks.Where(t => t.Status == SparkTaskState.WaitingForApproval),
+            "WaitingForApproval" => allTasks.Where(t => t.Status is SparkTaskState.WaitingForApproval or SparkTaskState.PausedAwaitingApproval),
             "Completed" => allTasks.Where(t => t.Status == SparkTaskState.Completed),
-            "Failed" => allTasks.Where(t => t.Status is SparkTaskState.Failed or SparkTaskState.Cancelled or SparkTaskState.RequiresUserIntervention),
+            "Failed" => allTasks.Where(t => t.Status is SparkTaskState.Failed or SparkTaskState.Cancelled or SparkTaskState.RequiresUserIntervention or SparkTaskState.InterruptedRequiresReview),
             _ => allTasks
         };
 
@@ -1027,7 +1029,8 @@ internal sealed class SparkAutonomousAgentViewModel : INavigationAware, IDisposa
             }
 
             if (task.Status is SparkTaskState.Completed or SparkTaskState.Failed or SparkTaskState.Cancelled
-                or SparkTaskState.Paused or SparkTaskState.WaitingForApproval or SparkTaskState.RequiresUserIntervention)
+                or SparkTaskState.Paused or SparkTaskState.WaitingForApproval or SparkTaskState.PausedAwaitingApproval
+                or SparkTaskState.RequiresUserIntervention or SparkTaskState.InterruptedRequiresReview)
             {
                 break;
             }
@@ -1283,6 +1286,7 @@ internal sealed class SparkAutonomousAgentViewModel : INavigationAware, IDisposa
     public async Task LoadTeamRoomsAsync()
     {
         if (_teamRoomService == null) return;
+        await _teamRoomService.LoadPersistedRoomsAsync();
         var rooms = _teamRoomService.GetAllRooms();
         TeamRooms.Clear();
         foreach (var r in rooms)
@@ -1416,9 +1420,10 @@ internal sealed class SparkAutonomousAgentViewModel : INavigationAware, IDisposa
     // AUTONOMOUS PROACTIVE ROUTINES METHODS
     // ══════════════════════════════════════════════════════════════════
 
-    public Task LoadRoutinesAsync()
+    public async Task LoadRoutinesAsync()
     {
-        if (_routineScheduler == null) return Task.CompletedTask;
+        if (_routineScheduler == null) return;
+        await _routineScheduler.LoadPersistedRoutinesAsync();
         var routines = _routineScheduler.GetAllRoutines();
         Routines.Clear();
         foreach (var r in routines)
@@ -1433,7 +1438,6 @@ internal sealed class SparkAutonomousAgentViewModel : INavigationAware, IDisposa
                 r.TotalIterations,
                 r.PauseReason));
         }
-        return Task.CompletedTask;
     }
 
     public async Task RegisterNewRoutineAsync()

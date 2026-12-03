@@ -232,7 +232,10 @@ public sealed partial class WorkspaceWindow : WindowEx
     /// Opens the unified SPARK Command Palette (Ctrl+Shift+P / Ctrl+Shift+K)
     /// providing quick modal navigation across divisions, model switches, and tools.
     /// </summary>
-    internal async void OpenCommandPalette()
+    internal void OpenCommandPalette() =>
+        AsyncEventHandlerGuard.Run(OpenCommandPaletteAsync, operationName: nameof(OpenCommandPalette));
+
+    private async Task OpenCommandPaletteAsync()
     {
         if (IsClosed || Root.XamlRoot == null) return;
 
@@ -795,10 +798,10 @@ public sealed partial class WorkspaceWindow : WindowEx
         }
     }
 
-    private async void OnDivisionSwitcherSelected(object? sender, SparkDivision division)
-    {
-        await CurrentApp.DivisionManager.SwitchDivisionAsync(division);
-    }
+    private void OnDivisionSwitcherSelected(object? sender, SparkDivision division) =>
+        AsyncEventHandlerGuard.Run(
+            () => CurrentApp.DivisionManager.SwitchDivisionAsync(division),
+            operationName: nameof(OnDivisionSwitcherSelected));
 
     private async Task<bool> OnDivisionManagerNavigationAsync(SparkDivision division, object? parameter)
     {
@@ -1150,7 +1153,7 @@ public sealed partial class WorkspaceWindow : WindowEx
         {
             if (_chat.DirectChatProvider is { } direct)
             {
-                var newKey = direct.ForkConversation(request.ForkFromSessionKey ?? SelectedSessionKey ?? "spark:main", request.ParentSessionKey);
+                var newKey = direct.ForkConversation(request.ForkFrom ?? _chat.CurrentSessionKey ?? "spark:main", request.ParentSessionKey);
                 RefreshSidebar();
                 SelectSession(newKey);
                 return Task.CompletedTask;

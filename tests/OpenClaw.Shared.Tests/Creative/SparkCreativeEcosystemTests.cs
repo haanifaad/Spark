@@ -140,13 +140,38 @@ public class SparkCreativeEcosystemTests
     [Fact]
     public async Task CreativeAgent_ExecutesReversibleAction_AutoApproved()
     {
-        var agent = CreativeAgent.Instance;
+        var agent = new CreativeAgent(new StubCreativeInferenceEngine());
         var res = await agent.ExecutePromptAsync("Create a vector star shape with bezier curves", "vectorspark");
 
         Assert.Equal(CreativeAgentExecutionState.Completed, res.State);
         Assert.False(res.RequiresApproval);
         Assert.NotEmpty(res.OperationsExecuted);
         Assert.Contains("Execution Complete: VectorSpark", res.ResponseText);
+    }
+
+    private sealed class StubCreativeInferenceEngine : OpenClaw.Shared.Inference.ISparkInferenceEngine
+    {
+        public Task<System.Collections.Generic.IReadOnlyList<OpenClaw.Shared.Inference.Routing.SparkModelDescriptor>> DiscoverAvailableModelsAsync(
+            System.Threading.CancellationToken ct = default) =>
+            Task.FromResult<System.Collections.Generic.IReadOnlyList<OpenClaw.Shared.Inference.Routing.SparkModelDescriptor>>(Array.Empty<OpenClaw.Shared.Inference.Routing.SparkModelDescriptor>());
+
+        public Task<OpenClaw.Shared.Inference.SparkInferenceCompletionResult> CompleteChatAsync(
+            OpenClaw.Shared.Inference.SparkInferenceRequest request,
+            System.Threading.CancellationToken ct = default) =>
+            Task.FromResult(new OpenClaw.Shared.Inference.SparkInferenceCompletionResult
+            {
+                Success = true,
+                Content = "<svg xmlns=\"http://www.w3.org/2000/svg\"><polygon points=\"50,5 61,40 98,40\" /></svg>",
+                ModelUsed = "mock-creative-model"
+            });
+
+        public async System.Collections.Generic.IAsyncEnumerable<OpenClaw.Shared.Inference.SparkStreamEvent> StreamChatAsync(
+            OpenClaw.Shared.Inference.SparkInferenceRequest request,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] System.Threading.CancellationToken ct = default)
+        {
+            await Task.CompletedTask;
+            yield return new OpenClaw.Shared.Inference.SparkStreamEvent { TextDelta = "<svg/>", IsCompleted = true, ModelUsed = "mock-creative-model" };
+        }
     }
 
     [Fact]

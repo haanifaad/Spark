@@ -183,7 +183,8 @@ public sealed class CommandRunner : ICommandRunner
                 psi.Environment[key] = value;
         }
 
-        if (IsWslExecutable(executable))
+        var isWsl = IsWslExecutable(executable);
+        if (isWsl)
         {
             // Redirected wsl.exe output defaults to UTF-16LE unless WSL_UTF8=1.
             // Force the documented UTF-8 mode so every WSL invocation has one
@@ -203,12 +204,12 @@ public sealed class CommandRunner : ICommandRunner
         process.OutputDataReceived += (_, e) =>
         {
             if (e.Data is null) stdoutClosed.TrySetResult();
-            else stdout.AppendLine(e.Data);
+            else stdout.AppendLine(NormalizeRedirectedLine(e.Data, isWsl));
         };
         process.ErrorDataReceived += (_, e) =>
         {
             if (e.Data is null) stderrClosed.TrySetResult();
-            else stderr.AppendLine(e.Data);
+            else stderr.AppendLine(NormalizeRedirectedLine(e.Data, isWsl));
         };
 
         try
@@ -423,6 +424,16 @@ public sealed class CommandRunner : ICommandRunner
             return RunAsync("wsl.exe", args.ToArray(), timeout, env, stdinInput: command, ct: ct);
 
         return RunAsync("wsl.exe", args.ToArray(), timeout, env, ct: ct);
+    }
+
+    private static string NormalizeRedirectedLine(string line, bool isWsl)
+    {
+        if (!isWsl || line.IndexOf('\0') < 0)
+            return line;
+
+        // Windows inbox wsl.exe stub can ignore WSL_UTF8=1 and emit UTF-16LE bytes.
+        // Strip NUL padding so logs and callers never receive embedded \0 / \u0000.
+        return line.Replace("\0", string.Empty, StringComparison.Ordinal);
     }
 
     private static async Task WaitForProcessExitOnlyAsync(Process process, CancellationToken ct)

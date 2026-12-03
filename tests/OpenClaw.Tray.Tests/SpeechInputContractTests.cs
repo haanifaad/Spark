@@ -30,11 +30,11 @@ public sealed class SpeechInputContractTests
     }
 
     [Fact]
-    public void AudioPipeline_UsesManagedEnergyVad_NotNativeVad()
+    public void AudioPipeline_UsesManagedEnergyVadFallback_WithOptionalSileroVad()
     {
         var cs = Read("src", "OpenClaw.Tray.WinUI", "Services", "AudioPipeline.cs");
 
-        Assert.DoesNotContain("VoiceActivityDetector", cs);
+        Assert.Contains("TryLoadSileroVad", cs);
         Assert.Contains("energy >= startThreshold", cs);
         Assert.Contains("energy >= stayThreshold", cs);
     }

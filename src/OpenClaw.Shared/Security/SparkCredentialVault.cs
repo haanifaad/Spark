@@ -32,15 +32,25 @@ public sealed class SparkCredentialVault
     {
         if (string.IsNullOrWhiteSpace(providerId)) return null;
 
-        // 1. Check DPAPI vault first
+        var normalized = providerId.Trim();
+
+        // 1. Check DPAPI vault first (checking primary name + canonical provider aliases)
         var stored = ReadAllKeys();
-        if (stored.TryGetValue(providerId, out var key) && !string.IsNullOrWhiteSpace(key))
+        if (stored.TryGetValue(normalized, out var key) && !string.IsNullOrWhiteSpace(key))
         {
             return key.Trim();
         }
 
+        foreach (var alias in GetProviderAliases(normalized))
+        {
+            if (stored.TryGetValue(alias, out var aliasKey) && !string.IsNullOrWhiteSpace(aliasKey))
+            {
+                return aliasKey.Trim();
+            }
+        }
+
         // 2. Fallback to standard environment variables
-        return providerId.ToLowerInvariant() switch
+        return normalized.ToLowerInvariant() switch
         {
             "google" or "gemini" => FirstNonEmpty(
                 Environment.GetEnvironmentVariable("GEMINI_API_KEY"),
@@ -52,6 +62,16 @@ public sealed class SparkCredentialVault
             _ => null
         };
     }
+
+    private static IEnumerable<string> GetProviderAliases(string providerId) =>
+        providerId.ToLowerInvariant() switch
+        {
+            "google" => ["gemini"],
+            "gemini" => ["google"],
+            "anthropic" => ["claude"],
+            "claude" => ["anthropic"],
+            _ => []
+        };
 
     public void SetApiKey(string providerId, string apiKey)
     {
@@ -117,7 +137,10 @@ public sealed class SparkCredentialVault
         }
 
         var json = JsonSerializer.Serialize(encryptedMap, new JsonSerializerOptions { WriteIndented = true });
-        File.WriteAllText(_vaultPath, json, Encoding.UTF8);
+        var dir = Path.GetDirectoryName(_vaultPath) ?? ".";
+        var tempPath = Path.Combine(dir, $"provider_keys.dpapi.json.tmp.{Guid.NewGuid():N}");
+        File.WriteAllText(tempPath, json, Encoding.UTF8);
+        File.Move(tempPath, _vaultPath, overwrite: true);
     }
 
     private static string? FirstNonEmpty(params string?[] candidates)

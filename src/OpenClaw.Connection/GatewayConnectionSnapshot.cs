@@ -134,7 +134,8 @@ public sealed record GatewayConnectionSnapshot
         if (op == RoleConnectionState.Connected && nodeEnabled &&
             (node == RoleConnectionState.Error ||
              node == RoleConnectionState.PairingRejected ||
-             node == RoleConnectionState.RateLimited))
+             node == RoleConnectionState.RateLimited ||
+             node == RoleConnectionState.Idle))
             return OverallConnectionState.Degraded;
 
         if (op == RoleConnectionState.Connected &&
@@ -147,8 +148,7 @@ public sealed record GatewayConnectionSnapshot
 
         if (op == RoleConnectionState.Connected &&
             (node == RoleConnectionState.Connected || !nodeEnabled ||
-             node == RoleConnectionState.Disabled ||
-             node == RoleConnectionState.Idle))
+             node == RoleConnectionState.Disabled))
             return OverallConnectionState.Ready;
 
         if (op == RoleConnectionState.Connected)

@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "SPARK Opt-In Browser Bridge",
+  "version": "1.0.0",
+  "description": "Explicitly opted-in per-tab DOM/Accessibility @eN bridge to local SPARK desktop assistant over authenticated loopback WebSocket.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "tabs",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "SPARK Browser Bridge"
+  }
+}

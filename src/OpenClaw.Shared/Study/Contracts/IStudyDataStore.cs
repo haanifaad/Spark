@@ -135,4 +135,17 @@ public interface IStudyDataStore
     Task<StudioArtifact?> GetStudioArtifactAsync(string artifactId, string userId = "default", CancellationToken ct = default);
     Task<StudioArtifact> SaveStudioArtifactAsync(StudioArtifact artifact, string userId = "default", CancellationToken ct = default);
     Task<bool> DeleteStudioArtifactAsync(string artifactId, string userId = "default", CancellationToken ct = default);
+
+    // Notebook Chat History, Settings & Guided Learning
+    Task<IReadOnlyList<StudyNotebookMessage>> ListNotebookMessagesAsync(string notebookId, string userId = "default", CancellationToken ct = default);
+    Task<StudyNotebookMessage> SaveNotebookMessageAsync(StudyNotebookMessage message, string userId = "default", CancellationToken ct = default);
+    Task<bool> DeleteNotebookMessagesAsync(string notebookId, string userId = "default", CancellationToken ct = default);
+
+    Task<StudyDivisionSettings> GetStudyDivisionSettingsAsync(string userId = "default", CancellationToken ct = default);
+    Task<StudyDivisionSettings> SaveStudyDivisionSettingsAsync(StudyDivisionSettings settings, string userId = "default", CancellationToken ct = default);
+
+    Task<IReadOnlyList<GuidedLearningSession>> ListGuidedLearningSessionsAsync(string userId = "default", CancellationToken ct = default);
+    Task<GuidedLearningSession?> GetGuidedLearningSessionAsync(string sessionId, string userId = "default", CancellationToken ct = default);
+    Task<GuidedLearningSession> SaveGuidedLearningSessionAsync(GuidedLearningSession session, string userId = "default", CancellationToken ct = default);
+    Task<bool> DeleteGuidedLearningSessionAsync(string sessionId, string userId = "default", CancellationToken ct = default);
 }

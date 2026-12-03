@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -109,15 +110,13 @@ public static class CreativeJsonRpc
                 return CreativeJsonResponse.Success(request.RequestId, result);
 
             case "document.inspect":
+                var argPath = request.Arguments.TryGetValue("filePath", out var fpObj) ? fpObj?.ToString() : null;
                 var activeProj = CreativeProjectManager.Instance.GetActiveProject(app.ApplicationId);
-                result["activeProject"] = activeProj?.Name ?? "Untitled";
-                result["filePath"] = activeProj?.FilePath ?? "None";
+                var resolvedPath = !string.IsNullOrWhiteSpace(argPath) ? argPath : activeProj?.FilePath;
+                result["activeProject"] = activeProj?.Name ?? (resolvedPath != null ? Path.GetFileNameWithoutExtension(resolvedPath) : "Untitled");
+                result["filePath"] = resolvedPath ?? "None";
                 result["extension"] = app.DefaultExtension;
-                result["layers"] = new object[]
-                {
-                    new { id = "layer-0", name = "Base Canvas", visible = true, opacity = 1.0 },
-                    new { id = "layer-1", name = "Creative Elements", visible = true, opacity = 1.0 }
-                };
+                result["layers"] = CreativeProjectManager.ReadDocumentLayers(resolvedPath);
                 return CreativeJsonResponse.Success(request.RequestId, result);
 
             case "skills.search":

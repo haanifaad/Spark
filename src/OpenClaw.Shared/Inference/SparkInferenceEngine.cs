@@ -354,13 +354,29 @@ public sealed class SparkInferenceEngine : ISparkInferenceEngine, IDisposable
         };
     }
 
+    private static bool IsAutoOrLocalAlias(string? modelId)
+    {
+        if (string.IsNullOrWhiteSpace(modelId)) return true;
+        var m = modelId.Trim();
+        return m.Equals("auto", StringComparison.OrdinalIgnoreCase) ||
+               m.StartsWith("auto ", StringComparison.OrdinalIgnoreCase) ||
+               m.Equals("spark-auto", StringComparison.OrdinalIgnoreCase) ||
+               m.Equals("spark-local-default", StringComparison.OrdinalIgnoreCase) ||
+               m.Equals("local/ollama", StringComparison.OrdinalIgnoreCase) ||
+               m.Equals("local", StringComparison.OrdinalIgnoreCase);
+    }
+
     private async Task<List<SparkModelDescriptor>> ResolveCandidateModelsAsync(SparkInferenceRequest request, CancellationToken ct)
     {
         var list = new List<SparkModelDescriptor>();
+        var isExplicitSpecificModel = !IsAutoOrLocalAlias(request.ModelId);
 
-        if (!string.IsNullOrWhiteSpace(request.ModelId))
+        if (isExplicitSpecificModel && !string.IsNullOrWhiteSpace(request.ModelId))
         {
-            var exact = _router.GetModel(request.ModelId);
+            var normalizedId = request.ModelId.StartsWith("ollama/", StringComparison.OrdinalIgnoreCase)
+                ? request.ModelId["ollama/".Length..]
+                : request.ModelId;
+            var exact = _router.GetModel(normalizedId) ?? _router.GetModel(request.ModelId);
             if (exact != null)
             {
                 if (request.ContainsSensitiveLocalData && !exact.IsLocal)
@@ -369,18 +385,21 @@ public sealed class SparkInferenceEngine : ISparkInferenceEngine, IDisposable
             }
             else
             {
-                var provider = ResolveProviderFromModelId(request.ModelId);
+                var provider = ResolveProviderFromModelId(normalizedId);
                 var isLocal = provider == SparkModelProvider.Ollama;
                 if (request.ContainsSensitiveLocalData && !isLocal)
                     throw new InvalidOperationException($"Privacy policy blocked cloud model '{request.ModelId}' for sensitive local data.");
                 list.Add(new SparkModelDescriptor
                 {
-                    ModelId = request.ModelId,
-                    DisplayName = request.ModelId,
+                    ModelId = normalizedId,
+                    DisplayName = normalizedId,
                     Provider = provider,
                     IsLocal = isLocal
                 });
             }
+
+            // Respect explicit manual model choice without silently cross-provider falling back on failure.
+            return list;
         }
 
         try
@@ -390,7 +409,7 @@ public sealed class SparkInferenceEngine : ISparkInferenceEngine, IDisposable
                 TaskCategory = request.TaskCategory,
                 PrivacyMode = request.PrivacyMode,
                 ContainsSensitiveLocalData = request.ContainsSensitiveLocalData,
-                UserManualModelOverride = string.IsNullOrWhiteSpace(request.ModelId) ? null : request.ModelId
+                UserManualModelOverride = null
             };
             var decision = _router.Route(routingReq);
             if (!list.Any(m => string.Equals(m.ModelId, decision.SelectedModel.ModelId, StringComparison.OrdinalIgnoreCase)))
@@ -620,18 +639,34 @@ public sealed class SparkInferenceEngine : ISparkInferenceEngine, IDisposable
 
     private async Task<string> ResolveOllamaModelNameAsync(string requestedModel, CancellationToken ct)
     {
-        using var ollama = new OllamaInferenceBackend();
+        using var ollama = _ollamaEndpoint == OllamaInferenceBackend.DefaultEndpoint
+            ? new OllamaInferenceBackend()
+            : new OllamaInferenceBackend(
+                new SocketsHttpHandler
+                {
+                    UseProxy = false,
+                    AllowAutoRedirect = false,
+                    ConnectTimeout = TimeSpan.FromSeconds(3),
+                },
+                _ollamaEndpoint);
         var models = await ollama.ListModelsAsync(ct).ConfigureAwait(false);
         if (models.Count == 0)
             throw new InvalidOperationException("No local Ollama models found. Install one with 'ollama pull qwen2.5-coder:7b'.");
 
-        if (!string.IsNullOrWhiteSpace(requestedModel) && !requestedModel.Equals("spark-local-default", StringComparison.OrdinalIgnoreCase))
+        var normalized = requestedModel.StartsWith("ollama/", StringComparison.OrdinalIgnoreCase)
+            ? requestedModel["ollama/".Length..]
+            : requestedModel;
+
+        if (!IsAutoOrLocalAlias(normalized))
         {
-            var exact = models.FirstOrDefault(m => string.Equals(m.Name, requestedModel, StringComparison.OrdinalIgnoreCase));
+            var exact = models.FirstOrDefault(m => string.Equals(m.Name, normalized, StringComparison.OrdinalIgnoreCase));
             if (exact != null) return exact.Name;
 
-            var prefix = models.FirstOrDefault(m => m.Name.StartsWith(requestedModel.Split(':')[0], StringComparison.OrdinalIgnoreCase));
+            var prefix = models.FirstOrDefault(m => m.Name.StartsWith(normalized.Split(':')[0], StringComparison.OrdinalIgnoreCase));
             if (prefix != null) return prefix.Name;
+
+            throw new InvalidOperationException(
+                $"Requested local Ollama model '{normalized}' is not installed. Installed models: {string.Join(", ", models.Select(m => m.Name))}");
         }
 
         return models[0].Name;
@@ -648,19 +683,51 @@ public sealed class SparkInferenceEngine : ISparkInferenceEngine, IDisposable
         var apiKey = _vault.GetApiKey("google")
             ?? throw new InvalidOperationException("Google Gemini API key is not configured.");
 
-        var model = requestedModel switch
+        var strippedModel = requestedModel.StartsWith("models/", StringComparison.OrdinalIgnoreCase)
+            ? requestedModel["models/".Length..]
+            : requestedModel;
+        var model = strippedModel switch
         {
             "spark-cloud-fast" => "gemini-2.5-flash",
-            _ => requestedModel.Replace("models/", "", StringComparison.OrdinalIgnoreCase)
+            _ => strippedModel
         };
 
         var contents = new JsonArray();
         foreach (var msg in request.Messages)
         {
+            if (msg.Role.Equals("tool", StringComparison.OrdinalIgnoreCase))
+            {
+                var fnResp = new JsonObject
+                {
+                    ["name"] = msg.ToolName ?? "tool",
+                    ["response"] = new JsonObject { ["result"] = msg.Content }
+                };
+                contents.Add(new JsonObject
+                {
+                    ["role"] = "user",
+                    ["parts"] = new JsonArray { new JsonObject { ["functionResponse"] = fnResp } }
+                });
+                continue;
+            }
+
             var role = msg.Role.Equals("assistant", StringComparison.OrdinalIgnoreCase) ? "model" : "user";
             var parts = new JsonArray();
             if (!string.IsNullOrEmpty(msg.Content))
                 parts.Add(new JsonObject { ["text"] = msg.Content });
+            if (msg.ToolCalls is { Count: > 0 })
+            {
+                foreach (var tc in msg.ToolCalls)
+                {
+                    parts.Add(new JsonObject
+                    {
+                        ["functionCall"] = new JsonObject
+                        {
+                            ["name"] = tc.ToolName,
+                            ["args"] = tc.Arguments.DeepClone()
+                        }
+                    });
+                }
+            }
             if (msg.Images != null)
             {
                 foreach (var img in msg.Images)
@@ -675,6 +742,8 @@ public sealed class SparkInferenceEngine : ISparkInferenceEngine, IDisposable
                     });
                 }
             }
+            if (parts.Count == 0)
+                parts.Add(new JsonObject { ["text"] = string.Empty });
             contents.Add(new JsonObject { ["role"] = role, ["parts"] = parts });
         }
 
@@ -711,7 +780,7 @@ public sealed class SparkInferenceEngine : ISparkInferenceEngine, IDisposable
             payload["tools"] = new JsonArray { new JsonObject { ["functionDeclarations"] = decls } };
         }
 
-        var url = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(model)}:streamGenerateContent?alt=sse&key={Uri.EscapeDataString(apiKey)}";
+        var url = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(model)}:streamGenerateContent?alt=sse";
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(request.TimeoutMs);
 
@@ -719,6 +788,7 @@ public sealed class SparkInferenceEngine : ISparkInferenceEngine, IDisposable
         {
             Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json")
         };
+        httpReq.Headers.Add("x-goog-api-key", apiKey);
 
         using var resp = await _httpClient.SendAsync(httpReq, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
@@ -793,7 +863,9 @@ public sealed class SparkInferenceEngine : ISparkInferenceEngine, IDisposable
         var apiKey = _vault.GetApiKey("openai")
             ?? throw new InvalidOperationException("OpenAI API key is not configured.");
 
-        var model = requestedModel == "spark-cloud-vision" ? "gpt-4o" : requestedModel;
+        var model = requestedModel.StartsWith("openai/", StringComparison.OrdinalIgnoreCase)
+            ? requestedModel["openai/".Length..]
+            : (requestedModel == "spark-cloud-vision" ? "gpt-4o" : requestedModel);
         var messages = new JsonArray();
 
         if (!string.IsNullOrWhiteSpace(request.SystemPrompt))
@@ -820,6 +892,24 @@ public sealed class SparkInferenceEngine : ISparkInferenceEngine, IDisposable
             {
                 var obj = new JsonObject { ["role"] = msg.Role, ["content"] = msg.Content };
                 if (!string.IsNullOrEmpty(msg.ToolCallId)) obj["tool_call_id"] = msg.ToolCallId;
+                if (msg.ToolCalls is { Count: > 0 })
+                {
+                    var tcs = new JsonArray();
+                    foreach (var tc in msg.ToolCalls)
+                    {
+                        tcs.Add(new JsonObject
+                        {
+                            ["id"] = tc.CallId,
+                            ["type"] = "function",
+                            ["function"] = new JsonObject
+                            {
+                                ["name"] = tc.ToolName,
+                                ["arguments"] = tc.Arguments.ToJsonString()
+                            }
+                        });
+                    }
+                    obj["tool_calls"] = tcs;
+                }
                 messages.Add(obj);
             }
         }
@@ -943,11 +1033,31 @@ public sealed class SparkInferenceEngine : ISparkInferenceEngine, IDisposable
         var apiKey = _vault.GetApiKey("anthropic")
             ?? throw new InvalidOperationException("Anthropic API key is not configured.");
 
-        var model = requestedModel == "spark-cloud-reasoning" ? "claude-3-7-sonnet-latest" : requestedModel;
+        var model = requestedModel.StartsWith("anthropic/", StringComparison.OrdinalIgnoreCase)
+            ? requestedModel["anthropic/".Length..]
+            : (requestedModel == "spark-cloud-reasoning" ? "claude-3-7-sonnet-latest" : requestedModel);
         var messages = new JsonArray();
 
         foreach (var msg in request.Messages)
         {
+            if (msg.Role.Equals("tool", StringComparison.OrdinalIgnoreCase))
+            {
+                messages.Add(new JsonObject
+                {
+                    ["role"] = "user",
+                    ["content"] = new JsonArray
+                    {
+                        new JsonObject
+                        {
+                            ["type"] = "tool_result",
+                            ["tool_use_id"] = msg.ToolCallId ?? msg.ToolName ?? "tool_call",
+                            ["content"] = msg.Content
+                        }
+                    }
+                });
+                continue;
+            }
+
             var role = msg.Role.Equals("assistant", StringComparison.OrdinalIgnoreCase) ? "assistant" : "user";
             var contentArr = new JsonArray();
             if (msg.Images != null)
@@ -966,7 +1076,21 @@ public sealed class SparkInferenceEngine : ISparkInferenceEngine, IDisposable
                     });
                 }
             }
-            contentArr.Add(new JsonObject { ["type"] = "text", ["text"] = msg.Content });
+            if (!string.IsNullOrEmpty(msg.Content) || msg.ToolCalls is not { Count: > 0 })
+                contentArr.Add(new JsonObject { ["type"] = "text", ["text"] = msg.Content });
+            if (msg.ToolCalls is { Count: > 0 })
+            {
+                foreach (var tc in msg.ToolCalls)
+                {
+                    contentArr.Add(new JsonObject
+                    {
+                        ["type"] = "tool_use",
+                        ["id"] = tc.CallId,
+                        ["name"] = tc.ToolName,
+                        ["input"] = tc.Arguments.DeepClone()
+                    });
+                }
+            }
             messages.Add(new JsonObject { ["role"] = role, ["content"] = contentArr });
         }
 
@@ -979,6 +1103,20 @@ public sealed class SparkInferenceEngine : ISparkInferenceEngine, IDisposable
         };
         if (!string.IsNullOrWhiteSpace(request.SystemPrompt))
             payload["system"] = request.SystemPrompt;
+        if (request.Tools is { Count: > 0 })
+        {
+            var toolsArr = new JsonArray();
+            foreach (var t in request.Tools)
+            {
+                toolsArr.Add(new JsonObject
+                {
+                    ["name"] = t.Name,
+                    ["description"] = t.Description,
+                    ["input_schema"] = t.ParametersSchema.DeepClone()
+                });
+            }
+            payload["tools"] = toolsArr;
+        }
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(request.TimeoutMs);
@@ -1000,6 +1138,8 @@ public sealed class SparkInferenceEngine : ISparkInferenceEngine, IDisposable
         await using var stream = await resp.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
         using var reader = new StreamReader(stream, Encoding.UTF8);
 
+        var activeToolBlocks = new Dictionary<int, (string Id, string Name, StringBuilder Args)>();
+
         while (await reader.ReadLineAsync(timeoutCts.Token).ConfigureAwait(false) is { } line)
         {
             timeoutCts.Token.ThrowIfCancellationRequested();
@@ -1011,9 +1151,30 @@ public sealed class SparkInferenceEngine : ISparkInferenceEngine, IDisposable
             var root = doc.RootElement;
             var evType = root.TryGetProperty("type", out var tProp) ? tProp.GetString() : null;
 
-            if (evType == "content_block_delta" && root.TryGetProperty("delta", out var delta))
+            if (evType == "content_block_start" &&
+                root.TryGetProperty("index", out var startIdxProp) &&
+                startIdxProp.TryGetInt32(out var startIdx) &&
+                root.TryGetProperty("content_block", out var cb) &&
+                cb.TryGetProperty("type", out var cbType) &&
+                cbType.GetString() == "tool_use")
             {
-                if (delta.TryGetProperty("text", out var txt) && txt.ValueKind == JsonValueKind.String)
+                var id = cb.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? Guid.NewGuid().ToString("N")[..8] : Guid.NewGuid().ToString("N")[..8];
+                var name = cb.TryGetProperty("name", out var nameEl) ? nameEl.GetString() ?? string.Empty : string.Empty;
+                activeToolBlocks[startIdx] = (id, name, new StringBuilder());
+            }
+            else if (evType == "content_block_delta" && root.TryGetProperty("delta", out var delta))
+            {
+                var deltaType = delta.TryGetProperty("type", out var dtProp) ? dtProp.GetString() : null;
+                if (deltaType == "input_json_delta" &&
+                    root.TryGetProperty("index", out var dIdxProp) &&
+                    dIdxProp.TryGetInt32(out var dIdx) &&
+                    activeToolBlocks.TryGetValue(dIdx, out var acc) &&
+                    delta.TryGetProperty("partial_json", out var pj) &&
+                    pj.ValueKind == JsonValueKind.String)
+                {
+                    acc.Args.Append(pj.GetString());
+                }
+                else if (delta.TryGetProperty("text", out var txt) && txt.ValueKind == JsonValueKind.String)
                 {
                     var s = txt.GetString();
                     if (!string.IsNullOrEmpty(s))
@@ -1025,6 +1186,24 @@ public sealed class SparkInferenceEngine : ISparkInferenceEngine, IDisposable
                     if (!string.IsNullOrEmpty(s))
                         yield return new SparkStreamEvent { ReasoningDelta = s, ModelUsed = model };
                 }
+            }
+            else if (evType == "content_block_stop" &&
+                     root.TryGetProperty("index", out var stopIdxProp) &&
+                     stopIdxProp.TryGetInt32(out var stopIdx) &&
+                     activeToolBlocks.Remove(stopIdx, out var finished))
+            {
+                JsonObject argsObj = new();
+                try
+                {
+                    if (finished.Args.Length > 0 && JsonNode.Parse(finished.Args.ToString()) is JsonObject parsed)
+                        argsObj = parsed;
+                }
+                catch { }
+                yield return new SparkStreamEvent
+                {
+                    ToolCall = new SparkToolCallRequest(finished.Id, finished.Name, argsObj),
+                    ModelUsed = model
+                };
             }
             else if (evType == "message_stop")
             {

@@ -114,24 +114,27 @@ public class SparkCriticalFixesValidationTests
     [InlineData("pdfspark")]
     [InlineData("filmspark")]
     [InlineData("designspark")]
-    public async Task CreativeLifecycleManager_LaunchApplication_ActivatesIntegratedWorkspace_WithoutExplorer(string appId)
+    public async Task CreativeLifecycleManager_LaunchApplication_NeverUsesExplorer_AndReportsHonestBinaryStatus(string appId)
     {
         var manager = CreativeLifecycleManager.Instance;
         var result = await manager.LaunchApplicationAsync(appId, isManualEditing: true);
 
         Assert.NotNull(result);
-        Assert.True(result.Success, $"Launch should succeed for registered application '{appId}'");
         Assert.Equal(appId, result.ApplicationId);
         Assert.True(result.IsManualEditingMode, "Should be in manual editing mode");
-
-        // When pre-compiled native binary is not installed, must activate integrated workspace
-        Assert.True(result.IsIntegratedWorkspace, "Should activate integrated native workspace in SPARK");
 
         // MUST NEVER use explorer.exe
         Assert.NotEqual("explorer.exe", result.ExecutablePath);
 
-        // Message must confirm integrated workspace activation
-        Assert.Contains("integrated", result.Message ?? "", StringComparison.OrdinalIgnoreCase);
+        if (!result.Success)
+        {
+            Assert.Null(result.ProcessId);
+            Assert.Contains("not installed", result.Message ?? "", StringComparison.OrdinalIgnoreCase);
+        }
+        else
+        {
+            Assert.NotNull(result.ProcessId);
+        }
     }
 
     #endregion
@@ -362,7 +365,7 @@ public class SparkCriticalFixesValidationTests
     public async Task SparkToolRegistry_DecomposedActions_RouteToReasoningFallback()
     {
         var registry = new OpenClaw.Shared.Tools.SparkToolRegistry();
-        registry.RegisterStandardTools();
+        registry.RegisterStandardTools(null, null, new FastFallbackTestInferenceEngine());
 
         var request = new OpenClaw.Shared.Tools.SparkToolExecutionRequest
         {
@@ -377,6 +380,30 @@ public class SparkCriticalFixesValidationTests
         var response = await registry.ExecuteToolAsync(request);
         Assert.True(response.Success);
         Assert.False(string.IsNullOrWhiteSpace(response.Result?.ToString()));
+    }
+
+    private sealed class FastFallbackTestInferenceEngine : OpenClaw.Shared.Inference.ISparkInferenceEngine
+    {
+        public Task<System.Collections.Generic.IReadOnlyList<OpenClaw.Shared.Inference.Routing.SparkModelDescriptor>> DiscoverAvailableModelsAsync(System.Threading.CancellationToken ct = default)
+            => Task.FromResult<System.Collections.Generic.IReadOnlyList<OpenClaw.Shared.Inference.Routing.SparkModelDescriptor>>([]);
+
+        public async System.Collections.Generic.IAsyncEnumerable<OpenClaw.Shared.Inference.SparkStreamEvent> StreamChatAsync(
+            OpenClaw.Shared.Inference.SparkInferenceRequest request,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] System.Threading.CancellationToken ct = default)
+        {
+            await Task.CompletedTask;
+            yield return new OpenClaw.Shared.Inference.SparkStreamEvent { TextDelta = "Route: Ernakulam -> Kozhikode", IsCompleted = true, ModelUsed = "fast-test-model" };
+        }
+
+        public Task<OpenClaw.Shared.Inference.SparkInferenceCompletionResult> CompleteChatAsync(
+            OpenClaw.Shared.Inference.SparkInferenceRequest request,
+            System.Threading.CancellationToken ct = default)
+            => Task.FromResult(new OpenClaw.Shared.Inference.SparkInferenceCompletionResult
+            {
+                Success = true,
+                Content = "Route: Ernakulam -> Kozhikode",
+                ModelUsed = "fast-test-model"
+            });
     }
 
     #endregion

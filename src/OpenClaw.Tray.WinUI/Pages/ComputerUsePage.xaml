@@ -38,7 +38,7 @@
                                 Foreground="White" AutomationProperties.AutomationId="EmergencyStopBtn">
                             <StackPanel Orientation="Horizontal" Spacing="8">
                                 <FontIcon Glyph="&#xE711;" FontSize="14"/>
-                                <TextBlock Text="Emergency Stop (Esc)" FontWeight="Bold"/>
+                                <TextBlock Text="Emergency Stop (Ctrl+Alt+Shift+Esc)" FontWeight="Bold"/>
                             </StackPanel>
                         </Button>
                     </StackPanel>

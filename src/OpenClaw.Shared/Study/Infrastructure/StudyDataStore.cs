@@ -83,6 +83,9 @@ public sealed class StudyDataStore : IStudyDataStore
     private string GetNotebooksPath(string userId) => Path.Combine(GetUserDirectory(userId), "notebooks.json");
     private string GetNotebookNotesPath(string userId) => Path.Combine(GetUserDirectory(userId), "notebook_notes.json");
     private string GetStudioArtifactsPath(string userId) => Path.Combine(GetUserDirectory(userId), "studio_artifacts.json");
+    private string GetNotebookMessagesPath(string userId) => Path.Combine(GetUserDirectory(userId), "notebook_messages.json");
+    private string GetStudySettingsPath(string userId) => Path.Combine(GetUserDirectory(userId), "study_settings.json");
+    private string GetGuidedLearningPath(string userId) => Path.Combine(GetUserDirectory(userId), "guided_learning.json");
 
     public async Task InitializeAsync(CancellationToken ct = default)
     {
@@ -1469,6 +1472,161 @@ public sealed class StudyDataStore : IStudyDataStore
             var filePath = GetStudioArtifactsPath(userId);
             var list = (await ReadCollectionAsync<StudioArtifact>(filePath, ct)).ToList();
             var removed = list.RemoveAll(a => string.Equals(a.Id, artifactId, StringComparison.OrdinalIgnoreCase)) > 0;
+            if (removed)
+            {
+                await WriteCollectionAtomicAsync(filePath, list, ct);
+            }
+            return removed;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public async Task<IReadOnlyList<StudyNotebookMessage>> ListNotebookMessagesAsync(string notebookId, string userId = "default", CancellationToken ct = default)
+    {
+        var gate = GetUserGate(userId);
+        await gate.WaitAsync(ct);
+        try
+        {
+            var list = await ReadCollectionAsync<StudyNotebookMessage>(GetNotebookMessagesPath(userId), ct);
+            if (string.IsNullOrEmpty(notebookId)) return list.OrderBy(m => m.TimestampUtc).ToList();
+            return list.Where(m => string.Equals(m.NotebookId, notebookId, StringComparison.OrdinalIgnoreCase))
+                       .OrderBy(m => m.TimestampUtc)
+                       .ToList();
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public async Task<StudyNotebookMessage> SaveNotebookMessageAsync(StudyNotebookMessage message, string userId = "default", CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        var gate = GetUserGate(userId);
+        await gate.WaitAsync(ct);
+        try
+        {
+            var filePath = GetNotebookMessagesPath(userId);
+            var list = (await ReadCollectionAsync<StudyNotebookMessage>(filePath, ct)).ToList();
+            var index = list.FindIndex(m => string.Equals(m.Id, message.Id, StringComparison.OrdinalIgnoreCase));
+            if (index >= 0) list[index] = message; else list.Add(message);
+            await WriteCollectionAtomicAsync(filePath, list, ct);
+            return message;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public async Task<bool> DeleteNotebookMessagesAsync(string notebookId, string userId = "default", CancellationToken ct = default)
+    {
+        var gate = GetUserGate(userId);
+        await gate.WaitAsync(ct);
+        try
+        {
+            var filePath = GetNotebookMessagesPath(userId);
+            var list = (await ReadCollectionAsync<StudyNotebookMessage>(filePath, ct)).ToList();
+            var removed = list.RemoveAll(m => string.Equals(m.NotebookId, notebookId, StringComparison.OrdinalIgnoreCase)) > 0;
+            if (removed)
+            {
+                await WriteCollectionAtomicAsync(filePath, list, ct);
+            }
+            return removed;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public async Task<StudyDivisionSettings> GetStudyDivisionSettingsAsync(string userId = "default", CancellationToken ct = default)
+    {
+        var gate = GetUserGate(userId);
+        await gate.WaitAsync(ct);
+        try
+        {
+            var list = await ReadCollectionAsync<StudyDivisionSettings>(GetStudySettingsPath(userId), ct);
+            return list.FirstOrDefault() ?? new StudyDivisionSettings { UserId = userId };
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public async Task<StudyDivisionSettings> SaveStudyDivisionSettingsAsync(StudyDivisionSettings settings, string userId = "default", CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var gate = GetUserGate(userId);
+        await gate.WaitAsync(ct);
+        try
+        {
+            settings.UserId = userId;
+            settings.UpdatedAtUtc = DateTime.UtcNow;
+            await WriteCollectionAtomicAsync(GetStudySettingsPath(userId), [settings], ct);
+            return settings;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public async Task<IReadOnlyList<GuidedLearningSession>> ListGuidedLearningSessionsAsync(string userId = "default", CancellationToken ct = default)
+    {
+        var gate = GetUserGate(userId);
+        await gate.WaitAsync(ct);
+        try
+        {
+            var list = await ReadCollectionAsync<GuidedLearningSession>(GetGuidedLearningPath(userId), ct);
+            return list.OrderByDescending(s => s.UpdatedAtUtc).ToList();
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public async Task<GuidedLearningSession?> GetGuidedLearningSessionAsync(string sessionId, string userId = "default", CancellationToken ct = default)
+    {
+        var list = await ListGuidedLearningSessionsAsync(userId, ct);
+        return list.FirstOrDefault(s => string.Equals(s.Id, sessionId, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public async Task<GuidedLearningSession> SaveGuidedLearningSessionAsync(GuidedLearningSession session, string userId = "default", CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        var gate = GetUserGate(userId);
+        await gate.WaitAsync(ct);
+        try
+        {
+            var filePath = GetGuidedLearningPath(userId);
+            var list = (await ReadCollectionAsync<GuidedLearningSession>(filePath, ct)).ToList();
+            session.UpdatedAtUtc = DateTime.UtcNow;
+            var index = list.FindIndex(s => string.Equals(s.Id, session.Id, StringComparison.OrdinalIgnoreCase));
+            if (index >= 0) list[index] = session; else list.Add(session);
+            await WriteCollectionAtomicAsync(filePath, list, ct);
+            return session;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public async Task<bool> DeleteGuidedLearningSessionAsync(string sessionId, string userId = "default", CancellationToken ct = default)
+    {
+        var gate = GetUserGate(userId);
+        await gate.WaitAsync(ct);
+        try
+        {
+            var filePath = GetGuidedLearningPath(userId);
+            var list = (await ReadCollectionAsync<GuidedLearningSession>(filePath, ct)).ToList();
+            var removed = list.RemoveAll(s => string.Equals(s.Id, sessionId, StringComparison.OrdinalIgnoreCase)) > 0;
             if (removed)
             {
                 await WriteCollectionAtomicAsync(filePath, list, ct);

@@ -544,6 +544,132 @@ public sealed class SparkDatabaseService : ISparkDatabaseService
             );
 
             CREATE INDEX IF NOT EXISTS idx_mcp_resources_server ON mcp_resources(server_id);
+        "),
+
+        (12, "v12_work_dag_checkpoints_and_team_rooms", @"
+            CREATE TABLE IF NOT EXISTS work_tasks (
+                task_id TEXT PRIMARY KEY NOT NULL,
+                user_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                owner_token TEXT,
+                engine_phase TEXT NOT NULL DEFAULT 'preparing',
+                task_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS work_task_turns (
+                turn_id TEXT PRIMARY KEY NOT NULL,
+                task_id TEXT NOT NULL,
+                owner_token TEXT NOT NULL,
+                engine_phase TEXT NOT NULL DEFAULT 'preparing',
+                status TEXT NOT NULL DEFAULT 'Executing',
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_turn_one_running
+                ON work_task_turns(task_id)
+                WHERE status = 'Executing';
+
+            CREATE TABLE IF NOT EXISTS work_step_checkpoints (
+                task_id TEXT NOT NULL,
+                step_id TEXT NOT NULL,
+                step_index INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                is_mutating INTEGER NOT NULL DEFAULT 0,
+                checkpoint_hash TEXT,
+                depends_on_json TEXT NOT NULL DEFAULT '[]',
+                artifact_ids_json TEXT NOT NULL DEFAULT '[]',
+                step_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (task_id, step_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS external_effects (
+                effect_key TEXT PRIMARY KEY NOT NULL,
+                task_id TEXT NOT NULL,
+                step_id TEXT NOT NULL,
+                state TEXT NOT NULL,
+                payload_json TEXT,
+                result_json TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS team_rooms (
+                room_id TEXT PRIMARY KEY NOT NULL,
+                name TEXT NOT NULL,
+                topic TEXT NOT NULL DEFAULT '',
+                members_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS team_room_messages (
+                message_id TEXT PRIMARY KEY NOT NULL,
+                room_id TEXT NOT NULL REFERENCES team_rooms(room_id) ON DELETE CASCADE,
+                author_id TEXT NOT NULL,
+                content TEXT NOT NULL,
+                mentions_json TEXT NOT NULL DEFAULT '[]',
+                chain_depth INTEGER NOT NULL DEFAULT 0,
+                timestamp_utc TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_work_tasks_user_status ON work_tasks(user_id, status);
+            CREATE INDEX IF NOT EXISTS idx_team_room_messages_room ON team_room_messages(room_id, timestamp_utc);
+        "),
+
+        (13, "v13_background_routines", @"
+            CREATE TABLE IF NOT EXISTS routines (
+                routine_id TEXT PRIMARY KEY NOT NULL,
+                name TEXT NOT NULL,
+                cron_expression TEXT NOT NULL DEFAULT '0 * * * *',
+                check_script_path TEXT NULL,
+                goal_prompt TEXT NOT NULL,
+                policy_tier TEXT NOT NULL DEFAULT 'ReadOnlySafe',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                consecutive_failures INTEGER NOT NULL DEFAULT 0,
+                total_iterations INTEGER NOT NULL DEFAULT 0,
+                max_iterations INTEGER NOT NULL DEFAULT 15,
+                max_consecutive_errors INTEGER NOT NULL DEFAULT 3,
+                allow_auto_replay_on_wake INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'Active',
+                pause_reason TEXT NULL,
+                last_run_utc TEXT NULL,
+                next_run_utc TEXT NOT NULL
+            );
+        "),
+
+        (14, "v14_cross_mode_lineage_and_artifacts", @"
+            CREATE TABLE IF NOT EXISTS execution_lineage (
+                run_id TEXT PRIMARY KEY NOT NULL,
+                parent_run_id TEXT NULL,
+                root_session_id TEXT NOT NULL,
+                depth INTEGER NOT NULL DEFAULT 0,
+                source_mode TEXT NOT NULL,
+                target_mode TEXT NOT NULL,
+                intent TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'Queued',
+                effective_permissions_json TEXT NOT NULL DEFAULT '[]',
+                summary TEXT NULL,
+                error_message TEXT NULL,
+                created_utc TEXT NOT NULL,
+                completed_utc TEXT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_execution_lineage_parent ON execution_lineage(parent_run_id);
+            CREATE INDEX IF NOT EXISTS idx_execution_lineage_session ON execution_lineage(root_session_id);
+
+            CREATE TABLE IF NOT EXISTS artifact_envelopes (
+                artifact_id TEXT PRIMARY KEY NOT NULL,
+                sha256 TEXT NOT NULL,
+                mime_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                storage_path TEXT NOT NULL,
+                producer_mode TEXT NOT NULL,
+                producer_run_id TEXT NOT NULL,
+                scope_acl_json TEXT NOT NULL DEFAULT '[]',
+                expires_utc TEXT NULL,
+                created_utc TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_artifact_envelopes_run ON artifact_envelopes(producer_run_id);
         ")
     ];
 

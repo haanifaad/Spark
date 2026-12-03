@@ -36,6 +36,7 @@ public sealed partial class CodingPage : Page, INavigationAware
     private OpenClaw.Shared.Coding.Terminal.CodingTerminalEngine? _subscribedTerminal;
     private readonly List<string> _terminalHistory = new();
     private int _terminalHistoryIndex = -1;
+    private string? _activeInteractivePtySessionId;
 
     public CodingPage()
     {
@@ -55,8 +56,9 @@ public sealed partial class CodingPage : Page, INavigationAware
             concreteService.PermissionManager.UserPromptHandler = PromptUserApprovalAsync;
         }
 
-        // Initialize CLI Harness Selector
+        // Initialize CLI Harness Selector & run honest OS binary probe asynchronously
         PopulateCliHarnesses();
+        _ = RefreshCliHubProbeAsync();
         _ = PopulateCodingModelsAsync();
 
         // Wire Cybersecurity Engine Events
@@ -69,38 +71,62 @@ public sealed partial class CodingPage : Page, INavigationAware
         Loaded += OnPageLoaded;
     }
 
-    private static string ResolveDefaultWorkspacePath()
-    {
-        string[] candidates =
-        [
-            @"C:\Users\PC\Documents\Spark\Spark-main",
-            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..")),
-            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..")),
-            @"C:\Intel\Spark\Spark-main",
-            Environment.CurrentDirectory
-        ];
-
-        foreach (var c in candidates)
-        {
-            if (Directory.Exists(c) && (File.Exists(Path.Combine(c, "OpenClaw.sln")) || Directory.Exists(Path.Combine(c, "src"))))
-            {
-                return c;
-            }
-        }
-
-        return Directory.Exists(@"C:\Users\PC\Documents\Spark\Spark-main")
-            ? @"C:\Users\PC\Documents\Spark\Spark-main"
-            : AppContext.BaseDirectory;
-    }
+    private bool _suppressRecentWorkspaceSelection;
 
     private async void OnPageLoaded(object sender, RoutedEventArgs e)
     {
         if (_workspaceInitialized) return;
         _workspaceInitialized = true;
-        var defaultPath = ResolveDefaultWorkspacePath();
-        if (Directory.Exists(defaultPath))
+
+        var recents = await _codingService.GetRecentWorkspacesAsync(10);
+        PopulateRecentWorkspacesCombo(recents);
+
+        if (recents.Count > 0 && Directory.Exists(recents[0]))
         {
-            await OpenWorkspaceInternalAsync(defaultPath);
+            await OpenWorkspaceInternalAsync(recents[0]);
+        }
+        else
+        {
+            ProjectPathText.Text = "Select a project folder";
+            AddSystemMessage("No active coding workspace selected. Click 'Open Project...' or choose a recent workspace from SQLite history.");
+        }
+    }
+
+    private void PopulateRecentWorkspacesCombo(IReadOnlyList<string> paths)
+    {
+        if (RecentWorkspacesCombo == null) return;
+        _suppressRecentWorkspaceSelection = true;
+        try
+        {
+            RecentWorkspacesCombo.Items.Clear();
+            foreach (var p in paths)
+            {
+                RecentWorkspacesCombo.Items.Add(new ComboBoxItem
+                {
+                    Content = Path.GetFileName(p.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)),
+                    Tag = p
+                });
+            }
+            if (RecentWorkspacesCombo.Items.Count > 0)
+            {
+                RecentWorkspacesCombo.SelectedIndex = 0;
+            }
+        }
+        finally
+        {
+            _suppressRecentWorkspaceSelection = false;
+        }
+    }
+
+    private async void OnRecentWorkspaceSelected(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressRecentWorkspaceSelection) return;
+        if (RecentWorkspacesCombo?.SelectedItem is ComboBoxItem item &&
+            item.Tag is string path &&
+            Directory.Exists(path) &&
+            !string.Equals(path, _codingService.CurrentWorkspaceRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            await OpenWorkspaceInternalAsync(path);
         }
     }
 
@@ -158,11 +184,11 @@ public sealed partial class CodingPage : Page, INavigationAware
             }
         }
 
-        foreach (var harness in harnesses.OrderBy(h => h.DisplayName))
+        foreach (var harness in harnesses.OrderByDescending(h => h.IsInstalled).ThenBy(h => h.DisplayName))
         {
             HarnessSelectorCombo.Items.Add(new ComboBoxItem
             {
-                Content = $"{harness.DisplayName} [{harness.Category}]",
+                Content = $"{harness.DisplayName} [{harness.StatusBadgeText}]",
                 Tag = harness
             });
         }
@@ -203,6 +229,7 @@ public sealed partial class CodingPage : Page, INavigationAware
             AddSystemMessage($"Opened project: {analysis.ProjectName} ({analysis.BuildSystem}) with {analysis.TotalSourceFiles} source files.");
             WireTerminalEvents();
             PopulateRepoFiles(analysis.ProjectRoot);
+            PopulateRecentWorkspacesCombo(await _codingService.GetRecentWorkspacesAsync(10));
         }
         catch (Exception ex)
         {
@@ -235,13 +262,9 @@ public sealed partial class CodingPage : Page, INavigationAware
                 await OpenWorkspaceInternalAsync(folder.Path);
             }
         }
-        catch
+        catch (Exception ex)
         {
-            var fallback = ResolveDefaultWorkspacePath();
-            if (Directory.Exists(fallback))
-            {
-                await OpenWorkspaceInternalAsync(fallback);
-            }
+            AddSystemMessage($"Folder selection aborted or failed: {ex.Message}");
         }
     }
 
@@ -381,59 +404,23 @@ public sealed partial class CodingPage : Page, INavigationAware
 
         try
         {
+            if (string.IsNullOrWhiteSpace(_codingService.CurrentWorkspaceRoot))
+            {
+                AddSystemMessage("No workspace open. Click 'Open Project...' first.");
+                return;
+            }
+
             var selectedModelId = (CodingModelCombo?.SelectedItem as ComboBoxItem)?.Tag as string;
             var inferenceEngine = CurrentApp.Services?.GetService(typeof(OpenClaw.Shared.Inference.ISparkInferenceEngine))
                 as OpenClaw.Shared.Inference.ISparkInferenceEngine;
 
-            if (inferenceEngine != null)
+            if (inferenceEngine == null)
             {
-                await _codingService.SendAgenticPromptAsync(prompt, inferenceEngine, selectedModelId, _activeTaskCts.Token);
+                AddSystemMessage("Configure a coding model in Default Model / Local AI (inference engine unavailable).");
+                return;
             }
-            else
-            {
-                var modelRouter = CurrentApp.Services?.GetService(typeof(OpenClaw.Shared.Inference.Routing.ISparkModelRouter))
-                    as OpenClaw.Shared.Inference.Routing.ISparkModelRouter;
-                Func<string, Task<string>>? modelGenerator = null;
 
-                if (modelRouter != null)
-                {
-                    modelGenerator = async (taskPrompt) =>
-                    {
-                        try
-                        {
-                            var req = new OpenClaw.Shared.Inference.Routing.SparkRoutingRequest
-                            {
-                                TaskCategory = OpenClaw.Shared.Inference.Routing.SparkTaskCategory.Coding,
-                                PrivacyMode = OpenClaw.Shared.Inference.Routing.SparkModelPrivacyMode.PreferLocal,
-                                ContainsSensitiveLocalData = false
-                            };
-                            var invoker = new Func<OpenClaw.Shared.Inference.Routing.SparkModelDescriptor, CancellationToken, Task<string>>(
-                                async (desc, cancelToken) =>
-                                {
-                                    using var ollama = new OpenClaw.Shared.Inference.OllamaInferenceBackend();
-                                    var chatRes = await ollama.ChatAsync(new OpenClaw.Shared.Inference.LocalInferenceChatRequest(
-                                        Model: selectedModelId ?? desc.ModelId ?? "qwen2.5-coder:7b",
-                                        Prompt: taskPrompt,
-                                        System: "You are an autonomous senior software engineer. Provide verified, production-ready code.",
-                                        Temperature: 0.2,
-                                        MaxTokens: 2048,
-                                        TimeoutMs: 60000
-                                    ), cancelToken);
-                                    return chatRes.Response ?? "No completion output generated.";
-                                });
-
-                            var result = await modelRouter.ExecuteWithFallbackAsync(req, invoker, _activeTaskCts?.Token ?? default);
-                            return result.Content ?? "Task step completed successfully.";
-                        }
-                        catch (Exception ex)
-                        {
-                            return $"[Inference Failed: {ex.Message}. Verify Ollama or cloud provider credentials in Settings.]";
-                        }
-                    };
-                }
-
-                await _codingService.SendPromptAsync(prompt, modelGenerator: modelGenerator, ct: _activeTaskCts.Token);
-            }
+            await _codingService.SendAgenticPromptAsync(prompt, inferenceEngine, selectedModelId, _activeTaskCts.Token);
         }
         catch (Exception ex)
         {
@@ -553,15 +540,17 @@ public sealed partial class CodingPage : Page, INavigationAware
         if (string.IsNullOrEmpty(prompt)) return;
 
         var projName = "SparkApp_" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
-        var workRoot = _codingService.CurrentWorkspaceRoot ?? @"C:\Intel\Spark\Spark-main";
+        var workRoot = _codingService.CurrentWorkspaceRoot ?? Environment.CurrentDirectory;
         var targetDir = Path.Combine(workRoot, "GeneratedProjects", projName);
 
+        var selectedModel = (CodingModelCombo?.SelectedItem as ComboBoxItem)?.Tag as string;
         var spec = new CraftProjectSpec
         {
             Name = projName,
             Description = prompt,
             TargetType = (CraftProjectType)ProjectTypeCombo.SelectedIndex,
-            TargetDirectory = targetDir
+            TargetDirectory = targetDir,
+            ModelId = string.IsNullOrWhiteSpace(selectedModel) ? null : selectedModel
         };
 
         BtnGenerateProject.IsEnabled = false;
@@ -671,15 +660,20 @@ public sealed partial class CodingPage : Page, INavigationAware
         var path = ReverseTargetPathBox.Text.Trim();
         if (string.IsNullOrEmpty(path))
         {
-            path = _codingService.CurrentWorkspaceRoot ?? @"C:\Intel\Spark\Spark-main";
+            path = _codingService.CurrentWorkspaceRoot ?? Environment.CurrentDirectory;
         }
+
+        var bridgeTag = (ReaBridgeModeCombo?.SelectedItem as ComboBoxItem)?.Tag as string;
+        var bridgeMode = Enum.TryParse<ReaExternalBridgeMode>(bridgeTag, out var parsedBridge)
+            ? parsedBridge
+            : ReaExternalBridgeMode.BuiltInReadOnly;
 
         BtnInspectTarget.IsEnabled = false;
         ActivityProgressBar.Visibility = Visibility.Visible;
 
         try
         {
-            var result = await _codingService.ReverseEngine.InspectTargetAsync(path);
+            var result = await _codingService.ReverseEngine.InspectTargetAsync(path, bridgeMode);
             ReverseEmptyEvidenceText.Visibility = Visibility.Collapsed;
             ReverseEvidencePanel.Children.Clear();
 
@@ -756,14 +750,116 @@ public sealed partial class CodingPage : Page, INavigationAware
     {
         if (HarnessSelectorCombo?.SelectedItem is ComboBoxItem item && item.Tag is CliHarnessEntry harness)
         {
-            TerminalInputBox.Text = $"{harness.EntryPoint} --help";
+            var entryToRun = !string.IsNullOrEmpty(harness.DetectedExecutablePath)
+                ? $"\"{harness.DetectedExecutablePath}\""
+                : harness.EntryPoint;
+            TerminalInputBox.Text = $"{entryToRun} --help";
             if (HarnessDetailsText != null)
             {
                 var req = string.IsNullOrEmpty(harness.Requires) || harness.Requires == "None" ? "" : $" | Requires: {harness.Requires}";
-                HarnessDetailsText.Text = $"• {harness.DisplayName} [{harness.Category}] — {harness.Description}{req}";
+                HarnessDetailsText.Text = $"[{harness.StatusBadgeText}] {harness.DisplayName} ({harness.Category}) — {harness.Description}{req}";
                 HarnessDetailsText.Visibility = Visibility.Visible;
             }
         }
+    }
+
+    private async Task RefreshCliHubProbeAsync()
+    {
+        try
+        {
+            await _codingService.CliEngine.ProbeCatalogAsync();
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                var tag = (HarnessCategoryCombo?.SelectedItem as ComboBoxItem)?.Tag as string;
+                UpdateHarnessList(tag);
+            });
+        }
+        catch { }
+    }
+
+    private async void OnProbeCliCatalogClicked(object sender, RoutedEventArgs e)
+    {
+        AppendTerminal("\n[CLI Hub] Probing OS PATH, Windows App Paths Registry & local venv harnesses...\n");
+        await RefreshCliHubProbeAsync();
+        var installedCount = _codingService.CliEngine.HarnessRegistry.Count(h => h.IsInstalled);
+        var unsupportedCount = _codingService.CliEngine.HarnessRegistry.Count(h => !h.IsSupportedOnCurrentOs);
+        AppendTerminal($"[CLI Hub] Probe complete: {installedCount} installed, {unsupportedCount} unsupported on Windows.\n");
+    }
+
+    private async void OnBuildCliHarnessClicked(object sender, RoutedEventArgs e)
+    {
+        var input = NlToCliBox?.Text.Trim();
+        var selected = (HarnessSelectorCombo?.SelectedItem as ComboBoxItem)?.Tag as CliHarnessEntry;
+        var appName = !string.IsNullOrWhiteSpace(input) && !Directory.Exists(input) && !File.Exists(input)
+            ? input.Split(' ', 2)[0]
+            : (selected?.Name ?? "custom_tool");
+        var targetPath = (!string.IsNullOrWhiteSpace(input) && (Directory.Exists(input) || File.Exists(input)))
+            ? input
+            : (_codingService.CurrentWorkspaceRoot ?? selected?.Name);
+
+        TabTerminal.IsChecked = true;
+        BtnBuildCliHarness.IsEnabled = false;
+        ActivityProgressBar.Visibility = Visibility.Visible;
+        AppendTerminal($"\n=== 7-Phase CLI-Anything Harness Generator: '{appName}' ===\n");
+
+        var progress = new Progress<CliGenerationPhaseEvent>(evt =>
+        {
+            AppendTerminal($"  [Phase {(int)evt.Phase}/7 · {evt.ProgressPercent:0}%] {evt.Message}\n");
+        });
+
+        try
+        {
+            var result = await _codingService.CliEngine.GenerateHarnessAsync(
+                new CliGenerationRequest(appName, targetPath),
+                progress);
+
+            if (result.Success)
+            {
+                AppendTerminal($"[Success] SKILL.md created at: {result.SkillMdPath}\n");
+                AppendTerminal($"Registered {result.RegisteredTools?.Count ?? 0} tool(s) in ISparkToolRegistry: " +
+                               string.Join(", ", result.RegisteredTools?.Select(t => t.Id) ?? Array.Empty<string>()) + "\n");
+                await RefreshCliHubProbeAsync();
+            }
+            else
+            {
+                AppendTerminal($"[Build Failed: {result.Status}] {result.ErrorMessage}\n");
+            }
+        }
+        catch (Exception ex)
+        {
+            AppendTerminal($"[Build Error] {ex.Message}\n");
+        }
+        finally
+        {
+            BtnBuildCliHarness.IsEnabled = true;
+            ActivityProgressBar.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private async void OnTestCliJsonClicked(object sender, RoutedEventArgs e)
+    {
+        if (HarnessSelectorCombo?.SelectedItem is not ComboBoxItem item || item.Tag is not CliHarnessEntry harness)
+            return;
+
+        if (!harness.IsSupportedOnCurrentOs)
+        {
+            AppendTerminal($"[CLI Hub] '{harness.DisplayName}' is unsupported on Windows.\n");
+            return;
+        }
+
+        var runner = !string.IsNullOrEmpty(harness.DetectedExecutablePath)
+            ? $"\"{harness.DetectedExecutablePath}\""
+            : harness.EntryPoint;
+
+        var cmd = runner.EndsWith(".py\"", StringComparison.OrdinalIgnoreCase)
+            ? $"python {runner} --json status"
+            : $"{runner} --json status";
+
+        TerminalInputBox.Text = cmd;
+        var res = await _codingService.CliEngine.ExecuteAsync(cmd);
+        AppendTerminal($"\n$ {cmd}\n{res.StandardOutput}\n");
+        if (!string.IsNullOrEmpty(res.StandardError))
+            AppendTerminal($"[stderr] {res.StandardError}\n");
     }
 
     private void OnNlToCliClicked(object sender, RoutedEventArgs e)
@@ -796,22 +892,39 @@ public sealed partial class CodingPage : Page, INavigationAware
         var repoPath = AuditRepoPathBox.Text.Trim();
         if (string.IsNullOrEmpty(repoPath))
         {
-            repoPath = _codingService.CurrentWorkspaceRoot ?? @"C:\Intel\Spark\Spark-main";
+            repoPath = _codingService.CurrentWorkspaceRoot ?? Environment.CurrentDirectory;
             AuditRepoPathBox.Text = repoPath;
         }
 
         var isAuthorized = AuditAuthCheck.IsChecked == true;
+        var enableLiveDast = AuditLiveDastCheck?.IsChecked == true;
         if (!isAuthorized)
         {
-            AddSystemMessage("Cybersecurity Audit requires explicit confirmation that the target scope is authorized.");
+            AddSystemMessage("Cybersecurity Audit requires explicit operator confirmation that the target scope is authorized.");
             return;
         }
+
+        var consentOrigin = Uri.TryCreate(targetUrl, UriKind.Absolute, out var parsedTarget)
+            ? parsedTarget.GetLeftPart(UriPartial.Authority)
+            : targetUrl;
+
+        var consentRecord = new AuthorizationConsentRecord(
+            consentOrigin,
+            $"operator:{Environment.UserName}@{Environment.MachineName}",
+            DateTimeOffset.UtcNow);
 
         var options = new SecurityAuditOptions
         {
             TargetUrl = targetUrl,
             TargetRepository = repoPath,
             IsAuthorizedTarget = true,
+            EnableLiveDast = enableLiveDast,
+            ConsentRecord = consentRecord,
+            Scope = new SecurityAuditScope(
+                repoPath,
+                consentOrigin,
+                enableLiveDast,
+                consentRecord.OperatorConfirmationSignature),
             MinSeverity = AuditSeverity.Low
         };
 
@@ -918,13 +1031,17 @@ public sealed partial class CodingPage : Page, INavigationAware
                 _ => Colors.DeepSkyBlue
             };
 
+            var badgeText = finding.VerificationStatus == FindingVerificationStatus.PoCVerified
+                ? $"{finding.Severity.ToString().ToUpperInvariant()} · PoCVerified"
+                : $"{finding.Severity.ToString().ToUpperInvariant()} · {finding.VerificationStatus}";
+
             var badge = new Border
             {
                 Background = new SolidColorBrush(badgeColor),
                 CornerRadius = new CornerRadius(3),
                 Padding = new Thickness(4, 2, 4, 2),
                 Margin = new Thickness(0, 0, 8, 0),
-                Child = new TextBlock { Text = finding.Severity.ToString().ToUpperInvariant(), FontSize = 10, Foreground = new SolidColorBrush(Colors.White), FontWeight = Microsoft.UI.Text.FontWeights.Bold }
+                Child = new TextBlock { Text = badgeText, FontSize = 10, Foreground = new SolidColorBrush(Colors.White), FontWeight = Microsoft.UI.Text.FontWeights.Bold }
             };
             Grid.SetColumn(badge, 0);
 
@@ -940,7 +1057,8 @@ public sealed partial class CodingPage : Page, INavigationAware
             btn.Click += (_, _) =>
             {
                 _selectedFinding = finding;
-                FindingDetailTitle.Text = $"[{finding.Severity}] {finding.Id}: {finding.Title}";
+                var prov = finding.IsPoCVerified ? "PoCVerified (HTTP/Playwright Evidence)" : finding.VerificationStatus.ToString();
+                FindingDetailTitle.Text = $"[{finding.Severity} · {prov}] {finding.Id}: {finding.Title}";
                 FindingDetailSummary.Text = finding.Summary;
                 FindingDetailEndpoint.Text = $"Endpoint: {finding.VulnerableEndpoint} {(finding.SourceFile != null ? $"· Source: {finding.SourceFile}:{finding.SourceLine}" : "")}";
                 FindingDetailPayload.Text = finding.RawPayload ?? "No raw payload";
@@ -949,7 +1067,10 @@ public sealed partial class CodingPage : Page, INavigationAware
             };
 
             AuditFindingsPanel.Children.Add(btn);
-            AuditStatsText.Text = $"{_codingService.AuditEngine.ActiveSession?.TotalFindings ?? 1} Verified Findings";
+            var active = _codingService.AuditEngine.ActiveSession;
+            AuditStatsText.Text = active != null
+                ? $"{active.PoCVerifiedCount} PoCVerified · {active.StaticHeuristicCount} StaticHeuristic"
+                : "1 Finding";
         });
     }
 
@@ -959,7 +1080,8 @@ public sealed partial class CodingPage : Page, INavigationAware
         {
             AuditPhaseProgressBar.Value = 100;
             AuditPhaseLabel.Text = "Pipeline Status: Assessment Complete (Report Ready)";
-            AddSystemMessage($"Cybersecurity Audit: Completed with {session.TotalFindings} verified findings. Markdown and SARIF reports authored.");
+            AuditStatsText.Text = $"{session.PoCVerifiedCount} PoCVerified · {session.StaticHeuristicCount} StaticHeuristic";
+            AddSystemMessage($"Cybersecurity Audit completed: {session.PoCVerifiedCount} PoCVerified, {session.StaticHeuristicCount} StaticHeuristic findings. Markdown and SARIF reports authored.");
         });
     }
 
@@ -1264,17 +1386,152 @@ public sealed partial class CodingPage : Page, INavigationAware
         if (_subscribedTerminal != null)
         {
             _subscribedTerminal.OutputLineReceived -= OnTerminalStreamingLine;
+            _subscribedTerminal.ConPty.OutputReceived -= OnConPtySessionOutput;
         }
         _subscribedTerminal = _codingService.Terminal;
         if (_subscribedTerminal != null)
         {
             _subscribedTerminal.OutputLineReceived += OnTerminalStreamingLine;
+            _subscribedTerminal.ConPty.OutputReceived += OnConPtySessionOutput;
             TerminalCwdText.Text = $"cwd: {_subscribedTerminal.CurrentWorkingDirectory}";
+            RefreshTerminalSessionList();
         }
         else if (!string.IsNullOrEmpty(_codingService.CurrentWorkspaceRoot))
         {
             TerminalCwdText.Text = $"cwd: {_codingService.CurrentWorkspaceRoot}";
         }
+    }
+
+    private void OnConPtySessionOutput(string sessionId, string ansiText)
+    {
+        if (_activeInteractivePtySessionId != null &&
+            string.Equals(sessionId, _activeInteractivePtySessionId, StringComparison.Ordinal))
+        {
+            var clean = OpenClaw.Shared.Coding.Terminal.CodingTerminalEngine.RedactSecrets(
+                OpenClaw.Shared.Coding.Terminal.VtOutputRingBuffer.StripAnsi(ansiText));
+            if (!string.IsNullOrEmpty(clean))
+            {
+                AppendTerminal(clean);
+            }
+        }
+    }
+
+    private void RefreshTerminalSessionList()
+    {
+        if (TerminalSessionCombo == null || _subscribedTerminal == null) return;
+
+        var currentId = _activeInteractivePtySessionId;
+        TerminalSessionCombo.Items.Clear();
+        TerminalSessionCombo.Items.Add(new ComboBoxItem { Content = "Managed Shell (Default)", Tag = string.Empty });
+
+        foreach (var session in _subscribedTerminal.ConPty.ListSessions())
+        {
+            var item = new ComboBoxItem
+            {
+                Content = $"{session.Shell.Split(' ')[0]} [{session.SessionId}] (PID {session.Pid})",
+                Tag = session.SessionId
+            };
+            TerminalSessionCombo.Items.Add(item);
+            if (string.Equals(session.SessionId, currentId, StringComparison.Ordinal))
+            {
+                TerminalSessionCombo.SelectedItem = item;
+            }
+        }
+
+        if (TerminalSessionCombo.SelectedIndex < 0 && TerminalSessionCombo.Items.Count > 0)
+        {
+            TerminalSessionCombo.SelectedIndex = 0;
+        }
+    }
+
+    private async void OnNewTerminalSessionClicked(object sender, RoutedEventArgs e)
+    {
+        var terminal = _codingService.Terminal;
+        if (terminal == null)
+        {
+            AppendTerminal("[Terminal] Open a workspace folder first.\n");
+            return;
+        }
+
+        if (_subscribedTerminal != terminal) WireTerminalEvents();
+
+        var shellCmd = (TerminalShellCombo?.SelectedItem as ComboBoxItem)?.Tag as string ?? "cmd.exe /V:ON";
+        try
+        {
+            var handle = await terminal.ConPty.CreateSessionAsync(terminal.CurrentWorkingDirectory, shellCmd, cols: 120, rows: 30);
+            _activeInteractivePtySessionId = handle.SessionId;
+            RefreshTerminalSessionList();
+            AppendTerminal($"\n[ConPTY session '{handle.SessionId}' started: {handle.Shell} (PID {handle.Pid})]\n");
+        }
+        catch (Exception ex)
+        {
+            AppendTerminal($"[ConPTY Spawn Error] {ex.Message}\n");
+        }
+    }
+
+    private void OnTerminalSessionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (TerminalSessionCombo?.SelectedItem is ComboBoxItem item && item.Tag is string sid)
+        {
+            _activeInteractivePtySessionId = string.IsNullOrEmpty(sid) ? null : sid;
+            if (_activeInteractivePtySessionId != null && _subscribedTerminal != null)
+            {
+                var recent = _subscribedTerminal.ConPty.GetRecentOutput(_activeInteractivePtySessionId, maxLines: 200, stripAnsi: true);
+                TerminalOutputText.Text = recent;
+            }
+        }
+    }
+
+    private async void OnTerminalKillTreeClicked(object sender, RoutedEventArgs e)
+    {
+        var terminal = _codingService.Terminal;
+        if (terminal == null) return;
+
+        try
+        {
+            if (_activeInteractivePtySessionId != null)
+            {
+                var killedId = _activeInteractivePtySessionId;
+                _activeInteractivePtySessionId = null;
+                await terminal.ConPty.KillSessionAsync(killedId);
+                AppendTerminal($"\n[ConPTY session '{killedId}' process tree killed]\n");
+            }
+            else
+            {
+                await terminal.KillProcessTreeAsync();
+                AppendTerminal("\n[Default ConPTY process tree killed]\n");
+            }
+            RefreshTerminalSessionList();
+        }
+        catch (Exception ex)
+        {
+            AppendTerminal($"[Kill Tree Error] {ex.Message}\n");
+        }
+    }
+
+    private async void OnTerminalViewportSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var cols = Math.Clamp((int)(e.NewSize.Width / 7.5), 60, 300);
+        var rows = Math.Clamp((int)(e.NewSize.Height / 18.0), 12, 120);
+        if (TerminalPtySizeText != null)
+        {
+            TerminalPtySizeText.Text = $"{cols}x{rows}";
+        }
+
+        var terminal = _codingService.Terminal;
+        if (terminal == null) return;
+        try
+        {
+            if (_activeInteractivePtySessionId != null)
+            {
+                await terminal.ConPty.ResizeAsync(_activeInteractivePtySessionId, cols, rows);
+            }
+            else
+            {
+                await terminal.ResizeAsync(cols, rows);
+            }
+        }
+        catch { }
     }
 
     private void OnTerminalStreamingLine(string line, bool isError)
@@ -1374,6 +1631,49 @@ public sealed partial class CodingPage : Page, INavigationAware
         }
     }
 
+    private async void OnGitCommitClicked(object sender, RoutedEventArgs e)
+    {
+        var msg = GitCommitMessageBox?.Text.Trim();
+        if (string.IsNullOrWhiteSpace(msg))
+        {
+            AddSystemMessage("Enter a commit message before clicking Commit.");
+            return;
+        }
+
+        try
+        {
+            var (success, output) = await _codingService.CreateGitCommitAsync(msg);
+            AddSystemMessage(success ? $"Git commit created: {output}" : $"Git commit failed: {output}");
+            if (success && GitCommitMessageBox != null)
+            {
+                GitCommitMessageBox.Text = string.Empty;
+            }
+        }
+        catch (Exception ex)
+        {
+            AddSystemMessage($"Git commit error: {ex.Message}");
+        }
+    }
+
+    private async void OnGitWorktreeClicked(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var worktrees = await _codingService.ListGitWorktreesAsync();
+            DiffFileTitle.Text = "Git Worktrees";
+            DiffStatsText.Text = $"{worktrees.Count} worktree(s)";
+            DiffViewerText.Text = worktrees.Count == 0
+                ? "(No git worktrees found or workspace is not a git repository)"
+                : string.Join("\n", worktrees);
+            RevertFileButton.Visibility = Visibility.Collapsed;
+            TabDiff.IsChecked = true;
+        }
+        catch (Exception ex)
+        {
+            AddSystemMessage($"Git worktree query error: {ex.Message}");
+        }
+    }
+
     private async void OnTerminalRunClicked(object sender, RoutedEventArgs e)
     {
         var cmd = TerminalInputBox.Text.Trim();
@@ -1388,6 +1688,22 @@ public sealed partial class CodingPage : Page, INavigationAware
         if (terminal != null)
         {
             if (_subscribedTerminal != terminal) WireTerminalEvents();
+
+            // If user selected a dedicated interactive REPL/shell session, forward raw line directly
+            if (_activeInteractivePtySessionId != null &&
+                terminal.ConPty.GetSession(_activeInteractivePtySessionId) is { State: OpenClaw.Shared.Coding.Terminal.PtySessionState.Running })
+            {
+                try
+                {
+                    await terminal.ConPty.WriteInputAsync(_activeInteractivePtySessionId, cmd + "\r\n");
+                }
+                catch (Exception ex)
+                {
+                    AppendTerminal($"[Interactive Input Error] {ex.Message}\n");
+                }
+                return;
+            }
+
             TerminalCancelButton.IsEnabled = true;
             TerminalRunButton.IsEnabled = false;
             try
@@ -1401,6 +1717,7 @@ public sealed partial class CodingPage : Page, INavigationAware
                     if (!string.IsNullOrEmpty(res.StandardError)) AppendTerminal("[stderr] " + res.StandardError + "\n");
                 }
                 TerminalCwdText.Text = $"cwd: {terminal.CurrentWorkingDirectory}";
+                RefreshTerminalSessionList();
                 AppendTerminal($"[Process exited with code {res.ExitCode} in {res.WallTimeSeconds:N2}s]\n");
             }
             catch (Exception ex)
@@ -1409,7 +1726,7 @@ public sealed partial class CodingPage : Page, INavigationAware
             }
             finally
             {
-                TerminalCancelButton.IsEnabled = false;
+                TerminalCancelButton.IsEnabled = true;
                 TerminalRunButton.IsEnabled = true;
             }
         }
@@ -1425,10 +1742,19 @@ public sealed partial class CodingPage : Page, INavigationAware
         }
     }
 
-    private void OnTerminalCancelClicked(object sender, RoutedEventArgs e)
+    private async void OnTerminalCancelClicked(object sender, RoutedEventArgs e)
     {
-        _codingService.Terminal?.CancelRunningProcess();
-        AppendTerminal("[Cancellation signal sent to running process]\n");
+        var terminal = _codingService.Terminal;
+        if (terminal == null) return;
+        if (_activeInteractivePtySessionId != null)
+        {
+            try { await terminal.ConPty.WriteInputAsync(_activeInteractivePtySessionId, "\x03"); } catch { }
+        }
+        else
+        {
+            terminal.CancelRunningProcess();
+        }
+        AppendTerminal("[Ctrl+C sent to ConPTY session]\n");
     }
 
     private void OnTerminalClearClicked(object sender, RoutedEventArgs e)
@@ -1438,6 +1764,15 @@ public sealed partial class CodingPage : Page, INavigationAware
 
     private void OnTerminalInputKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        var ctrlDown = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(global::Windows.System.VirtualKey.Control)
+            .HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
+        if (ctrlDown && e.Key == global::Windows.System.VirtualKey.C && string.IsNullOrEmpty(TerminalInputBox.SelectedText))
+        {
+            e.Handled = true;
+            OnTerminalCancelClicked(sender, e);
+            return;
+        }
+
         if (e.Key == global::Windows.System.VirtualKey.Enter)
         {
             e.Handled = true;

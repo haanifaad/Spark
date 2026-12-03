@@ -51,8 +51,9 @@
                         <TextBlock x:Name="ModelBadge" Text="Model: Auto (Smart Creative Router)" Style="{StaticResource CaptionTextBlockStyle}"/>
                     </Border>
                     <Border Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="4" Padding="8,4">
-                        <TextBlock Text="Ecosystem Ready (16 Apps Tested)" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource AccentFillColorDefaultBrush}"/>
+                        <TextBlock x:Name="ToolchainStatusBadge" Text="Probing Toolchain..." Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource AccentFillColorDefaultBrush}"/>
                     </Border>
+                    <Button x:Name="StageModuleButton" Content="Stage Module" Click="OnStageModuleClicked" Padding="8,4" FontSize="11" ToolTipService.ToolTip="Probe or build clean ArtCraft toolchain module"/>
                 </StackPanel>
 
                 <!-- Right: Quick Global Actions -->
@@ -241,34 +242,36 @@
                         <ColumnDefinition Width="220"/>
                     </Grid.ColumnDefinitions>
 
-                    <!-- Main Canvas Area -->
+                    <!-- Main Interactive Reactive Vector/Sketch Canvas Area -->
                     <Border Grid.Column="0" Background="{ThemeResource LayerFillColorDefaultBrush}" Margin="16" CornerRadius="8" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
                         <Grid>
-                            <!-- Simulated Canvas Surface with Grid Background -->
-                            <Viewbox Stretch="Uniform" Margin="24">
-                                <Border Width="960" Height="540" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}" CornerRadius="4" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="2">
-                                    <Grid>
-                                        <!-- Ambient Lighting / Glow -->
-                                        <Ellipse Width="380" Height="380" Fill="{ThemeResource AccentFillColorDefaultBrush}" Opacity="0.15" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                        
-                                        <!-- Active Canvas Artwork Illustration -->
-                                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="16">
-                                            <Image x:Name="CanvasMascotPreview" Source="ms-appx:///Assets/Setup/SparkMascot.png" Width="180" Height="180" HorizontalAlignment="Center"/>
-                                            <TextBlock x:Name="CanvasArtTitle" Text="SPARK CREATIVE COMPOSITION" FontSize="22" FontWeight="Bold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" HorizontalAlignment="Center"/>
-                                            <TextBlock x:Name="CanvasArtSubtitle" Text="Autonomous Non-Destructive Layers • Vector Béziers • Color Gradients" FontSize="14" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" HorizontalAlignment="Center"/>
-                                        </StackPanel>
-                                    </Grid>
-                                </Border>
-                            </Viewbox>
+                            <Border Margin="18" Background="#FF0A0E1A" CornerRadius="6" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                <Grid>
+                                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10" Opacity="0.35" IsHitTestVisible="False">
+                                        <Image x:Name="CanvasMascotPreview" Source="ms-appx:///Assets/Setup/SparkMascot.png" Width="96" Height="96" HorizontalAlignment="Center"/>
+                                        <TextBlock x:Name="CanvasArtTitle" Text="SPARK CREATIVE COMPOSITION" FontSize="18" FontWeight="Bold" Foreground="#FFE6F4FF" HorizontalAlignment="Center"/>
+                                        <TextBlock x:Name="CanvasArtSubtitle" Text="Draw strokes directly on canvas • Add vector layers • Export verified SVG" FontSize="12" Foreground="#FF00D4FF" HorizontalAlignment="Center"/>
+                                    </StackPanel>
+                                    <Canvas x:Name="InteractiveSketchCanvas"
+                                            Background="Transparent"
+                                            PointerPressed="OnCanvasPointerPressed"
+                                            PointerMoved="OnCanvasPointerMoved"
+                                            PointerReleased="OnCanvasPointerReleased"/>
+                                </Grid>
+                            </Border>
 
-                            <!-- Viewport Status Overlay -->
+                            <!-- Canvas Quick Tools + Viewport Status Overlay -->
+                            <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="12">
+                                <Button Content="+ Shape Layer" Click="OnAddShapeLayerClicked" Padding="8,4" FontSize="11"/>
+                                <Button Content="Clear Sketch" Click="OnClearCanvasClicked" Padding="8,4" FontSize="11"/>
+                            </StackPanel>
                             <Border HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="12" Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="4" Padding="8,4" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
-                                <TextBlock x:Name="CanvasStatusIndicator" Text="Canvas: Active (Vector / Raster Studio)" FontSize="11" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
+                                <TextBlock x:Name="CanvasStatusIndicator" Text="Canvas: Interactive Sketch (0 strokes)" FontSize="11" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
                             </Border>
                         </Grid>
                     </Border>
 
-                    <!-- Right Inspector: Layers & Properties -->
+                    <!-- Right Inspector: Real Document Layers & Properties -->
                     <Border Grid.Column="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1,0,0,0">
                         <Grid>
                             <Grid.RowDefinitions>
@@ -282,32 +285,7 @@
                             </Border>
 
                             <ScrollViewer Grid.Row="1">
-                                <StackPanel Spacing="2" Padding="6">
-                                    <Border Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="4" Padding="8,6">
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <FontIcon Glyph="&#xE7B7;" FontSize="12"/>
-                                            <TextBlock Text="Flame Mascot Vector" FontSize="12"/>
-                                        </StackPanel>
-                                    </Border>
-                                    <Border Padding="8,6">
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <FontIcon Glyph="&#xE8D2;" FontSize="12"/>
-                                            <TextBlock Text="Title Typography" FontSize="12"/>
-                                        </StackPanel>
-                                    </Border>
-                                    <Border Padding="8,6">
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <FontIcon Glyph="&#xE790;" FontSize="12"/>
-                                            <TextBlock Text="Tone Curves Adjustment" FontSize="12"/>
-                                        </StackPanel>
-                                    </Border>
-                                    <Border Padding="8,6">
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <FontIcon Glyph="&#xE7B5;" FontSize="12"/>
-                                            <TextBlock Text="Background Canvas" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                        </StackPanel>
-                                    </Border>
-                                </StackPanel>
+                                <StackPanel x:Name="DynamicLayersPanel" Spacing="4" Padding="8"/>
                             </ScrollViewer>
 
                             <!-- Document Properties -->
@@ -332,8 +310,8 @@
                         </Grid.ColumnDefinitions>
                         <TextBlock x:Name="WorkspaceFooterInfo" Text="Connected to SPARK Shared Application Integration Engine • Ready" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="12">
-                            <TextBlock Text="Memory: 142 MB" FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
-                            <TextBlock Text="GPU: Hardware Accelerated" FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                            <TextBlock x:Name="MemoryUsageText" Text="Memory: Active" FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                            <TextBlock Text="Engine: SPARK Native Runtime" FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
                         </StackPanel>
                     </Grid>
                 </Border>
@@ -382,12 +360,12 @@
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Text="Model:" FontSize="11" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                                 <ComboBox Grid.Column="1" x:Name="ModelSelectorCombo" SelectedIndex="0" HorizontalAlignment="Stretch" SelectionChanged="OnModelSelectionChanged">
-                                    <ComboBoxItem Content="Auto (Smart Creative Router)"/>
-                                    <ComboBoxItem Content="Gemini 2.5 Pro Vision"/>
-                                    <ComboBoxItem Content="Claude 3.7 Sonnet"/>
-                                    <ComboBoxItem Content="GPT-4o"/>
-                                    <ComboBoxItem Content="Qwen-2.5-Coder (Local Ollama)"/>
-                                    <ComboBoxItem Content="Llama-3.3 70B (Local Ollama)"/>
+                                    <ComboBoxItem Content="Auto (Smart Creative Router)" Tag="Auto"/>
+                                    <ComboBoxItem Content="Gemini 2.5 Flash" Tag="gemini-2.5-flash"/>
+                                    <ComboBoxItem Content="Gemini 2.5 Pro" Tag="gemini-2.5-pro"/>
+                                    <ComboBoxItem Content="Claude 3.7 Sonnet" Tag="claude-3-7-sonnet-latest"/>
+                                    <ComboBoxItem Content="OpenAI GPT-4o" Tag="gpt-4o"/>
+                                    <ComboBoxItem Content="Local Ollama (Auto)" Tag="local/ollama"/>
                                 </ComboBox>
                             </Grid>
 

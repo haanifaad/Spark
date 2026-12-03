@@ -3,35 +3,96 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
+using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Navigation;
+using Microsoft.UI.Xaml.Shapes;
+using Windows.Foundation;
 using Windows.System;
 using OpenClaw.Shared.Creative;
-using OpenClawTray.Windows;
-
+using OpenClaw.Shared.Data;
+using OpenClaw.Shared.Inference;
 using OpenClawTray.Presentation;
+using Path = System.IO.Path;
 
 namespace OpenClawTray.Pages;
 
 public sealed partial class CreativePage : Page, INavigationAware
 {
+    private static App CurrentApp => (App)Application.Current!;
     private readonly ObservableCollection<CreativeAppDescriptor> _applications = new();
+    private readonly ICreativeToolchainManager _toolchain;
+    private readonly ISparkDatabaseService? _database;
+    private readonly List<Polyline> _sketchStrokes = new();
+    private Polyline? _activeStroke;
     private CreativeAppDescriptor _activeApp;
+    private string? _activeSketchId;
 
     public CreativePage()
     {
         InitializeComponent();
         NavigationCacheMode = NavigationCacheMode.Required;
 
-        // Initialize with PhotoSpark as default active app
+        _toolchain = CurrentApp.Services?.GetService(typeof(ICreativeToolchainManager)) as ICreativeToolchainManager
+            ?? new CreativeToolchainManager();
+        _database = CurrentApp.Services?.GetService(typeof(ISparkDatabaseService)) as ISparkDatabaseService;
+        if (CurrentApp.Services?.GetService(typeof(ISparkInferenceEngine)) is ISparkInferenceEngine engine)
+            CreativeAgent.Instance.AttachInferenceEngine(engine);
+
         _activeApp = CreativeAppRegistry.GetApplication("photospark");
 
         LoadApplications();
         PopulateSkillSelector();
+        _ = PopulateModelSelectorAsync();
+        RefreshLayersPanel();
+        UpdateMemoryFooter();
+        _ = RefreshProbeStatusAsync();
+    }
+
+    private void UpdateMemoryFooter()
+    {
+        if (MemoryUsageText == null) return;
+        try
+        {
+            var mb = System.Diagnostics.Process.GetCurrentProcess().WorkingSet64 / (1024 * 1024);
+            MemoryUsageText.Text = $"Process RAM: {mb} MB";
+        }
+        catch { }
+    }
+
+    private async Task PopulateModelSelectorAsync()
+    {
+        if (ModelSelectorCombo == null) return;
+        if (CurrentApp.Services?.GetService(typeof(ISparkInferenceEngine)) is not ISparkInferenceEngine engine)
+            return;
+
+        try
+        {
+            var discovered = await engine.DiscoverAvailableModelsAsync();
+            if (discovered.Count == 0) return;
+
+            ModelSelectorCombo.Items.Clear();
+            ModelSelectorCombo.Items.Add(new ComboBoxItem { Content = "Auto (Smart Creative Router)", Tag = "Auto" });
+            foreach (var m in discovered)
+            {
+                ModelSelectorCombo.Items.Add(new ComboBoxItem
+                {
+                    Content = m.IsLocal ? $"{m.DisplayName} (Local)" : m.DisplayName,
+                    Tag = m.ModelId
+                });
+            }
+            ModelSelectorCombo.SelectedIndex = 0;
+        }
+        catch
+        {
+            // Keep default XAML items on probe failure
+        }
     }
 
     private void LoadApplications(string? filter = null)
@@ -72,6 +133,7 @@ public sealed partial class CreativePage : Page, INavigationAware
         {
             _activeApp = app;
             UpdateActiveAppView();
+            _ = RefreshProbeStatusAsync();
         }
     }
 
@@ -79,14 +141,18 @@ public sealed partial class CreativePage : Page, INavigationAware
     {
         ActiveAppBadge.Text = $"Active: {_activeApp.DisplayName}";
         ActiveAppTitle.Text = $"{_activeApp.DisplayName} Workspace";
-        ActiveAppAttribution.Text = $"Upstream: {_activeApp.UpstreamName} • License: {_activeApp.License} • Offline Ready";
-        ActiveAppStatusText.Text = $"{_activeApp.Status} & Verified";
-        ActiveDocumentName.Text = $"Active_Composition{_activeApp.DefaultExtension}";
+        ActiveAppAttribution.Text = $"Upstream: {_activeApp.UpstreamName} • License: {_activeApp.License}";
+        ActiveAppStatusText.Text = _activeApp.ActiveProcessId is int pid && pid > 0
+            ? $"Active (PID: {pid})"
+            : "Integrated Canvas";
+
+        var proj = CreativeProjectManager.Instance.GetActiveProject(_activeApp.ApplicationId);
+        ActiveDocumentName.Text = proj != null ? Path.GetFileName(proj.FilePath) : $"Untitled{_activeApp.DefaultExtension}";
 
         CanvasArtTitle.Text = $"{_activeApp.DisplayName.ToUpperInvariant()} CANVAS";
         CanvasArtSubtitle.Text = $"{_activeApp.PrimaryCapability} • {_activeApp.MascotMotif}";
+        RefreshLayersPanel();
 
-        // Update active bot icon
         try
         {
             if (!string.IsNullOrWhiteSpace(_activeApp.IconAssetPath))
@@ -101,6 +167,149 @@ public sealed partial class CreativePage : Page, INavigationAware
             var fallback = new Uri("ms-appx:///Assets/Setup/SparkMascot.png");
             ActiveAppIcon.Source = new BitmapImage(fallback);
             CanvasMascotPreview.Source = new BitmapImage(fallback);
+        }
+    }
+
+    private async Task RefreshProbeStatusAsync()
+    {
+        try
+        {
+            var probe = await _toolchain.ProbeAppAsync(_activeApp.ApplicationId);
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                ToolchainStatusBadge.Text = probe.Availability switch
+                {
+                    CreativeAppAvailability.FullStudioReady => $"Full Studio Ready ({probe.CrateName})",
+                    CreativeAppAvailability.CliReady => $"CLI Ready ({probe.CrateName})",
+                    CreativeAppAvailability.CorruptHash => $"Corrupt Checksum ({probe.CrateName})",
+                    _ => $"Not Installed ({probe.CrateName})"
+                };
+                if (_activeApp.ActiveProcessId is not > 0)
+                {
+                    ActiveAppStatusText.Text = probe.Availability.ToString();
+                }
+            });
+        }
+        catch { }
+    }
+
+    private async void OnStageModuleClicked(object sender, RoutedEventArgs e)
+    {
+        var stage = await _toolchain.StageModuleAsync(_activeApp.ApplicationId, includeDesktopAndWeb: true);
+        StatusInfoBar.Severity = stage.Success ? InfoBarSeverity.Success : InfoBarSeverity.Informational;
+        StatusInfoBar.Title = stage.Success ? $"{_activeApp.DisplayName} Staged" : $"Stage {_activeApp.DisplayName} Toolchain";
+        StatusInfoBar.Message = stage.Message;
+        StatusInfoBar.IsOpen = true;
+        await RefreshProbeStatusAsync();
+    }
+
+    private void OnCanvasPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        var pt = e.GetCurrentPoint(InteractiveSketchCanvas).Position;
+        _activeStroke = new Polyline
+        {
+            Stroke = new SolidColorBrush(ColorHelper.FromArgb(255, 0, 212, 255)),
+            StrokeThickness = 2.5,
+            StrokeLineJoin = PenLineJoin.Round,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round
+        };
+        _activeStroke.Points.Add(pt);
+        InteractiveSketchCanvas.Children.Add(_activeStroke);
+        _sketchStrokes.Add(_activeStroke);
+        InteractiveSketchCanvas.CapturePointer(e.Pointer);
+        CanvasStatusIndicator.Text = $"Canvas: Interactive Sketch ({_sketchStrokes.Count} strokes)";
+    }
+
+    private void OnCanvasPointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (_activeStroke == null) return;
+        var pt = e.GetCurrentPoint(InteractiveSketchCanvas).Position;
+        _activeStroke.Points.Add(pt);
+    }
+
+    private void OnCanvasPointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (_activeStroke == null) return;
+        InteractiveSketchCanvas.ReleasePointerCaptures();
+        _activeStroke = null;
+    }
+
+    private void OnAddShapeLayerClicked(object sender, RoutedEventArgs e)
+    {
+        if (CreativeProjectManager.Instance.GetActiveProject(_activeApp.ApplicationId) == null)
+            CreativeProjectManager.Instance.CreateNewProject(_activeApp.ApplicationId, $"New_{_activeApp.DisplayName}_Project");
+
+        int num = DynamicLayersPanel.Children.Count + 1;
+        var node = new CreativeSceneNode(
+            Id: $"layer-{num}",
+            Kind: "vector-shape",
+            Name: $"Vector Layer {num}",
+            Visible: true,
+            Opacity: 1.0,
+            Metadata: new Dictionary<string, string> { ["app"] = _activeApp.ApplicationId },
+            Children: Array.Empty<CreativeSceneNode>());
+        CreativeProjectManager.Instance.AddOrUpdateLayer(_activeApp.ApplicationId, node);
+
+        var rect = new Rectangle
+        {
+            Width = 140,
+            Height = 80,
+            RadiusX = 8,
+            RadiusY = 8,
+            Stroke = new SolidColorBrush(ColorHelper.FromArgb(255, 0, 212, 255)),
+            StrokeThickness = 2,
+            Fill = new SolidColorBrush(ColorHelper.FromArgb(40, 0, 212, 255))
+        };
+        Canvas.SetLeft(rect, 40 + (num * 24) % 400);
+        Canvas.SetTop(rect, 40 + (num * 18) % 240);
+        InteractiveSketchCanvas.Children.Add(rect);
+
+        RefreshLayersPanel();
+    }
+
+    private void OnClearCanvasClicked(object sender, RoutedEventArgs e)
+    {
+        InteractiveSketchCanvas.Children.Clear();
+        _sketchStrokes.Clear();
+        CanvasStatusIndicator.Text = "Canvas: Interactive Sketch (0 strokes)";
+    }
+
+    private void RefreshLayersPanel()
+    {
+        if (DynamicLayersPanel == null) return;
+        DynamicLayersPanel.Children.Clear();
+
+        var proj = CreativeProjectManager.Instance.GetActiveProject(_activeApp.ApplicationId);
+        var layers = proj != null
+            ? CreativeProjectManager.ReadDocumentLayers(proj.FilePath)
+            : Array.Empty<CreativeSceneNode>();
+
+        if (layers.Count == 0)
+        {
+            DynamicLayersPanel.Children.Add(new TextBlock
+            {
+                Text = "No document layers yet. Click New (+) or '+ Shape Layer' to author.",
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            });
+            return;
+        }
+
+        foreach (var layer in layers)
+        {
+            var row = new Border
+            {
+                Background = (Brush)Application.Current.Resources["SubtleFillColorSecondaryBrush"],
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(8, 6, 8, 6)
+            };
+            var sp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            sp.Children.Add(new FontIcon { Glyph = "\uE7B7", FontSize = 12 });
+            sp.Children.Add(new TextBlock { Text = $"{layer.Name} ({layer.Kind})", FontSize = 12 });
+            row.Child = sp;
+            DynamicLayersPanel.Children.Add(row);
         }
     }
 
@@ -120,79 +329,102 @@ public sealed partial class CreativePage : Page, INavigationAware
             StatusInfoBar.IsOpen = true;
 
             ActiveAppTitle.Text = $"{_activeApp.DisplayName} Native Workspace";
-            ActiveAppStatusText.Text = result.ProcessId > 0 ? $"Active (PID: {result.ProcessId})" : "Active (Running)";
+            ActiveAppStatusText.Text = result.ProcessId is int pid && pid > 0 ? $"Active (PID: {pid})" : "Active (Running)";
             CanvasStatusIndicator.Text = $"Running native process: {result.ExecutablePath}";
 
-            var pidDetail = result.ProcessId > 0 ? $" (PID: {result.ProcessId})" : string.Empty;
+            var pidDetail = result.ProcessId is int pidVal && pidVal > 0 ? $" (PID: {pidVal})" : string.Empty;
             AddAgentMessageBubble($"Launched native application **{_activeApp.DisplayName}**{pidDetail}. {result.Message}", "System", false);
         }
         else
         {
             StatusInfoBar.Severity = InfoBarSeverity.Warning;
-            StatusInfoBar.Title = $"{_activeApp.DisplayName} Not Compiled";
+            StatusInfoBar.Title = $"{_activeApp.DisplayName} Binary Not Installed";
             StatusInfoBar.Message = result.Message;
             StatusInfoBar.IsOpen = true;
 
-            AddAgentMessageBubble($"Notice for **{_activeApp.DisplayName}**: {result.Message}", "System", false);
+            AddAgentMessageBubble($"Toolchain notice for **{_activeApp.DisplayName}**: {result.Message}", "System", false);
         }
     }
 
     public void Activate(object? parameter)
     {
-        // Resume any active creative state if navigated to
         if (parameter is string appId && !string.IsNullOrWhiteSpace(appId))
         {
             var app = CreativeAppRegistry.GetApplication(appId);
             if (app != null)
             {
                 _activeApp = app;
-                ActiveAppTitle.Text = $"{_activeApp.DisplayName} Native Workspace";
+                UpdateActiveAppView();
+                _ = RefreshProbeStatusAsync();
             }
         }
     }
 
     public void Deactivate()
     {
-        // Unhook timers or pause background activities when navigating away
+        _activeStroke = null;
     }
 
     private void OnNewProjectClicked(object sender, RoutedEventArgs e)
     {
         var proj = CreativeProjectManager.Instance.CreateNewProject(_activeApp.ApplicationId, $"New_{_activeApp.DisplayName}_Project");
         ActiveDocumentName.Text = Path.GetFileName(proj.FilePath);
+        _activeSketchId = proj.ProjectId;
+        RefreshLayersPanel();
         StatusInfoBar.Severity = InfoBarSeverity.Success;
         StatusInfoBar.Title = "New Project Created";
         StatusInfoBar.Message = $"Initialized new {_activeApp.DisplayName} project at: {proj.FilePath}";
         StatusInfoBar.IsOpen = true;
     }
 
-    private void OnSaveProjectClicked(object sender, RoutedEventArgs e)
+    private async void OnSaveProjectClicked(object sender, RoutedEventArgs e)
     {
+        var proj = CreativeProjectManager.Instance.GetActiveProject(_activeApp.ApplicationId)
+            ?? CreativeProjectManager.Instance.CreateNewProject(_activeApp.ApplicationId, Path.GetFileNameWithoutExtension(ActiveDocumentName.Text));
+        ActiveDocumentName.Text = Path.GetFileName(proj.FilePath);
+        _activeSketchId ??= proj.ProjectId;
+
+        if (_database != null)
+        {
+            var vectorData = JsonSerializer.Serialize(new
+            {
+                application = _activeApp.ApplicationId,
+                strokes = _sketchStrokes.Select(s => s.Points.Select(p => new { x = p.X, y = p.Y }).ToArray()).ToArray()
+            });
+            await CreativeProjectManager.Instance.SaveCanvasSketchAsync(_database, _activeSketchId, proj.Name, vectorData);
+        }
+
         StatusInfoBar.Severity = InfoBarSeverity.Success;
-        StatusInfoBar.Title = "Project Saved";
-        StatusInfoBar.Message = $"Successfully saved {ActiveDocumentName.Text} to disk with registered undo token.";
+        StatusInfoBar.Title = "Project & Canvas Saved";
+        StatusInfoBar.Message = $"Saved {Path.GetFileName(proj.FilePath)} and persisted canvas sketch ({_sketchStrokes.Count} strokes) to spark_state.db.";
         StatusInfoBar.IsOpen = true;
     }
 
     private void OnInspectDocumentClicked(object sender, RoutedEventArgs e)
     {
+        var proj = CreativeProjectManager.Instance.GetActiveProject(_activeApp.ApplicationId);
         var jsonReq = new CreativeJsonRequest
         {
             Application = _activeApp.ApplicationId,
-            Operation = "document.inspect"
+            Operation = "document.inspect",
+            Arguments = proj != null ? new() { ["filePath"] = proj.FilePath } : new()
         };
         var res = CreativeJsonRpc.Execute(jsonReq);
+        RefreshLayersPanel();
 
+        var layerCount = res.Result.GetValueOrDefault("layers") is System.Collections.ICollection col ? col.Count : 0;
         StatusInfoBar.Severity = InfoBarSeverity.Informational;
         StatusInfoBar.Title = "Document Inspection";
-        StatusInfoBar.Message = $"Active File: {res.Result.GetValueOrDefault("activeProject")} | Extension: {res.Result.GetValueOrDefault("extension")}";
+        StatusInfoBar.Message = $"Active File: {res.Result.GetValueOrDefault("activeProject")} | Layers: {layerCount} | Ext: {res.Result.GetValueOrDefault("extension")}";
         StatusInfoBar.IsOpen = true;
     }
 
     private async void OnAssetExchangeClicked(object sender, RoutedEventArgs e)
     {
-        var targetApp = _activeApp.ApplicationId == "photospark" ? "vectorspark" : "designspark";
-        var res = await CreativeProjectManager.Instance.ExchangeAssetAsync(_activeApp.ApplicationId, targetApp, ActiveDocumentName.Text);
+        var proj = CreativeProjectManager.Instance.GetActiveProject(_activeApp.ApplicationId)
+            ?? CreativeProjectManager.Instance.CreateNewProject(_activeApp.ApplicationId, Path.GetFileNameWithoutExtension(ActiveDocumentName.Text));
+        var targetApp = _activeApp.ApplicationId == "vectorspark" ? "photospark" : "vectorspark";
+        var res = await CreativeProjectManager.Instance.ExchangeAssetAsync(_activeApp.ApplicationId, targetApp, proj.FilePath);
 
         StatusInfoBar.Severity = res.Success ? InfoBarSeverity.Success : InfoBarSeverity.Error;
         StatusInfoBar.Title = "Asset Exchange";
@@ -204,14 +436,24 @@ public sealed partial class CreativePage : Page, INavigationAware
     {
         if (ModelSelectorCombo.SelectedItem is ComboBoxItem item)
         {
-            var model = item.Content.ToString() ?? "Auto (Smart Creative Router)";
-            CreativeAgent.Instance.CurrentModel = model;
-            ModelBadge.Text = $"Model: {model}";
+            var modelTag = item.Tag?.ToString();
+            var label = item.Content?.ToString() ?? "Auto";
+            CreativeAgent.Instance.CurrentModel = !string.IsNullOrWhiteSpace(modelTag) ? modelTag : label;
+            if (ModelBadge != null)
+                ModelBadge.Text = $"Model: {label}";
         }
     }
 
     private void OnSkillSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (SkillSelectorCombo?.SelectedItem is ComboBoxItem item && item.Tag is string skillId && !string.IsNullOrWhiteSpace(skillId))
+        {
+            var skill = CreativeSkillRegistry.Instance.SearchSkills(skillId).FirstOrDefault();
+            if (skill != null && AgentPromptBox != null && string.IsNullOrWhiteSpace(AgentPromptBox.Text))
+            {
+                AgentPromptBox.PlaceholderText = $"[{skill.Name}] Describe what to generate or modify...";
+            }
+        }
     }
 
     private void OnSlashCommandClicked(object sender, RoutedEventArgs e)
@@ -239,11 +481,8 @@ public sealed partial class CreativePage : Page, INavigationAware
         if (string.IsNullOrWhiteSpace(prompt)) return;
 
         AgentPromptBox.Text = string.Empty;
-
-        // Add user bubble
         AddUserMessageBubble(prompt);
 
-        // Handle slash commands immediately
         if (prompt.StartsWith("/"))
         {
             HandleSlashCommand(prompt);
@@ -256,8 +495,7 @@ public sealed partial class CreativePage : Page, INavigationAware
             AgentSendButton.IsEnabled = false;
 
             var result = await CreativeAgent.Instance.ExecutePromptAsync(prompt, _activeApp.ApplicationId);
-
-            AddAgentMessageBubble(result.ResponseText, result.SelectedModel, result.RequiresApproval);
+            AddAgentMessageBubble(result.ResponseText, result.SelectedModel, result.RequiresApproval, result.TaskId);
         }
         catch (Exception ex)
         {
@@ -299,6 +537,11 @@ public sealed partial class CreativePage : Page, INavigationAware
                 OnManualEditingClicked(this, new RoutedEventArgs());
                 break;
 
+            case "/export":
+                OnAssetExchangeClicked(this, new RoutedEventArgs());
+                AddAgentMessageBubble($"Initiated cross-application asset exchange from **{_activeApp.DisplayName}**.", "System", false);
+                break;
+
             case "/help":
                 AddAgentMessageBubble("### SPARK Creative Commands:\n" +
                                       "- `/apps` : List all 16 creative applications and statuses\n" +
@@ -321,30 +564,29 @@ public sealed partial class CreativePage : Page, INavigationAware
     {
         var border = new Border
         {
-            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AccentFillColorDefaultBrush"],
+            Background = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"],
             CornerRadius = new CornerRadius(6),
             Padding = new Thickness(12, 8, 12, 8),
             HorizontalAlignment = HorizontalAlignment.Right,
             MaxWidth = 320
         };
-        var tb = new TextBlock
+        border.Child = new TextBlock
         {
             Text = text,
-            Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextOnAccentFillColorPrimaryBrush"],
+            Foreground = (Brush)Application.Current.Resources["TextOnAccentFillColorPrimaryBrush"],
             FontSize = 12,
             TextWrapping = TextWrapping.Wrap
         };
-        border.Child = tb;
         AgentChatHistoryPanel.Children.Add(border);
     }
 
-    private void AddAgentMessageBubble(string text, string model, bool requiresApproval)
+    private void AddAgentMessageBubble(string text, string model, bool requiresApproval, string? taskId = null)
     {
         var container = new Border
         {
-            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["LayerFillColorDefaultBrush"],
+            Background = (Brush)Application.Current.Resources["LayerFillColorDefaultBrush"],
             CornerRadius = new CornerRadius(6),
-            BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+            BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
             BorderThickness = new Thickness(1),
             Padding = new Thickness(12, 10, 12, 10),
             HorizontalAlignment = HorizontalAlignment.Left,
@@ -352,40 +594,41 @@ public sealed partial class CreativePage : Page, INavigationAware
         };
 
         var sp = new StackPanel { Spacing = 6 };
-        var header = new TextBlock
+        sp.Children.Add(new TextBlock
         {
             Text = $"Creative Agent • {model}",
             FontSize = 10,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
-        };
-        var body = new TextBlock
-        {
-            Text = text,
-            FontSize = 12,
-            TextWrapping = TextWrapping.Wrap
-        };
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+        });
+        sp.Children.Add(new TextBlock { Text = text, FontSize = 12, TextWrapping = TextWrapping.Wrap });
 
-        sp.Children.Add(header);
-        sp.Children.Add(body);
-
-        if (requiresApproval)
+        if (requiresApproval && !string.IsNullOrWhiteSpace(taskId))
         {
             var btnPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 6, 0, 0) };
             var approveBtn = new Button { Content = "Approve Operation", Style = (Style)Application.Current.Resources["AccentButtonStyle"], FontSize = 11 };
-            approveBtn.Click += (s, e) =>
+            approveBtn.Click += async (s, e) =>
             {
                 approveBtn.IsEnabled = false;
-                StatusInfoBar.Severity = InfoBarSeverity.Success;
-                StatusInfoBar.Title = "Operation Approved";
-                StatusInfoBar.Message = "High-impact operation authorized and executed.";
-                StatusInfoBar.IsOpen = true;
+                try
+                {
+                    var approvedRes = await CreativeAgent.Instance.ApprovePendingTaskAsync(taskId);
+                    AddAgentMessageBubble(approvedRes.ResponseText, approvedRes.SelectedModel, false);
+                    StatusInfoBar.Severity = InfoBarSeverity.Success;
+                    StatusInfoBar.Title = "Operation Approved & Executed";
+                    StatusInfoBar.Message = $"Task {taskId} completed.";
+                    StatusInfoBar.IsOpen = true;
+                }
+                catch (Exception ex)
+                {
+                    StatusInfoBar.Severity = InfoBarSeverity.Error;
+                    StatusInfoBar.Title = "Approval Execution Failed";
+                    StatusInfoBar.Message = ex.Message;
+                    StatusInfoBar.IsOpen = true;
+                }
             };
             var rejectBtn = new Button { Content = "Cancel", FontSize = 11 };
-            rejectBtn.Click += (s, e) =>
-            {
-                btnPanel.Visibility = Visibility.Collapsed;
-            };
+            rejectBtn.Click += (s, e) => { btnPanel.Visibility = Visibility.Collapsed; };
             btnPanel.Children.Add(approveBtn);
             btnPanel.Children.Add(rejectBtn);
             sp.Children.Add(btnPanel);

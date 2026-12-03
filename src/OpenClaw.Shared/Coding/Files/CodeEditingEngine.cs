@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using OpenClaw.Shared.Coding.Models;
+using OpenClaw.Shared.Tools.Reversal;
 
 namespace OpenClaw.Shared.Coding.Files;
 
@@ -59,6 +60,133 @@ public sealed class CodeEditingEngine
 
         // Write the updated file through file operations engine (with backup)
         return await _fileOps.WriteFileAsync(relPath, updatedContent, createBackup: true, ct);
+    }
+
+    /// <summary>
+    /// Atomically parses and applies an OpenCode "*** Begin Patch" multi-file patch envelope.
+    /// If any operation fails mid-batch, all prior modified/added/deleted/moved files are rolled back
+    /// so the workspace never lands in a half-patched state.
+    /// </summary>
+    public async Task<IReadOnlyList<FileChangeRecord>> ApplyBeginPatchAsync(
+        string patchText,
+        ISparkReversalManager? reversalManager = null,
+        CancellationToken ct = default)
+    {
+        var operations = BeginPatchParser.Parse(patchText);
+
+        // Pre-validate every path and prepare in-memory edits before touching disk
+        var prepared = new List<(CodingPatchOperation Op, string SecurePath, string? DestPath, string? ResolvedContent)>(operations.Count);
+        var virtualFileStates = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var op in operations)
+        {
+            var srcSecure = _fileOps.ResolveSecurePath(op.FilePath);
+            string? dstSecure = !string.IsNullOrWhiteSpace(op.MoveToPath)
+                ? _fileOps.ResolveSecurePath(op.MoveToPath)
+                : null;
+
+            switch (op.Kind)
+            {
+                case PatchOperationKind.AddFile:
+                {
+                    var content = op.NewFileContent ?? string.Empty;
+                    virtualFileStates[srcSecure] = content;
+                    prepared.Add((op, srcSecure, null, content));
+                    break;
+                }
+                case PatchOperationKind.DeleteFile:
+                {
+                    if (!File.Exists(srcSecure) && !virtualFileStates.ContainsKey(srcSecure))
+                        throw new FileNotFoundException($"Patch Delete target not found: {op.FilePath}");
+                    virtualFileStates.Remove(srcSecure);
+                    prepared.Add((op, srcSecure, null, null));
+                    break;
+                }
+                case PatchOperationKind.UpdateFile:
+                case PatchOperationKind.MoveFile:
+                {
+                    string baseContent;
+                    if (virtualFileStates.TryGetValue(srcSecure, out var buffered) && buffered != null)
+                        baseContent = buffered;
+                    else if (File.Exists(srcSecure))
+                        baseContent = await File.ReadAllTextAsync(srcSecure, Encoding.UTF8, ct).ConfigureAwait(false);
+                    else
+                        throw new FileNotFoundException($"Patch Update target not found: {op.FilePath}");
+
+                    var nextContent = op.Hunks is { Count: > 0 }
+                        ? BeginPatchParser.ApplyHunks(baseContent, op.Hunks)
+                        : baseContent;
+
+                    if (dstSecure != null)
+                    {
+                        virtualFileStates.Remove(srcSecure);
+                        virtualFileStates[dstSecure] = nextContent;
+                    }
+                    else
+                    {
+                        virtualFileStates[srcSecure] = nextContent;
+                    }
+
+                    prepared.Add((op, srcSecure, dstSecure, nextContent));
+                    break;
+                }
+            }
+        }
+
+        // Apply prepared operations transactionally with guaranteed atomic rollback on error
+        var applied = new List<FileChangeRecord>(prepared.Count);
+        try
+        {
+            foreach (var item in prepared)
+            {
+                ct.ThrowIfCancellationRequested();
+
+                if (reversalManager != null)
+                {
+                    try
+                    {
+                        var toolAlias = item.Op.Kind == PatchOperationKind.DeleteFile ? "fs_delete_file" : "fs_write_file";
+                        await reversalManager.CapturePreExecutionStateAsync(
+                            toolAlias,
+                            new Dictionary<string, object?> { ["path"] = item.SecurePath },
+                            SparkToolReversibility.Reversible,
+                            ct).ConfigureAwait(false);
+                    }
+                    catch { }
+                }
+
+                FileChangeRecord record = item.Op.Kind switch
+                {
+                    PatchOperationKind.AddFile =>
+                        await _fileOps.WriteFileAsync(item.Op.FilePath, item.ResolvedContent ?? string.Empty, createBackup: true, ct).ConfigureAwait(false),
+                    PatchOperationKind.DeleteFile =>
+                        await _fileOps.DeleteFileAsync(item.Op.FilePath, createBackup: true, ct).ConfigureAwait(false),
+                    PatchOperationKind.MoveFile =>
+                        await _fileOps.MoveFileAsync(item.Op.FilePath, item.Op.MoveToPath!, item.ResolvedContent, createBackup: true, ct).ConfigureAwait(false),
+                    PatchOperationKind.UpdateFile when !string.IsNullOrWhiteSpace(item.Op.MoveToPath) =>
+                        await _fileOps.MoveFileAsync(item.Op.FilePath, item.Op.MoveToPath!, item.ResolvedContent, createBackup: true, ct).ConfigureAwait(false),
+                    _ =>
+                        await _fileOps.WriteFileAsync(item.Op.FilePath, item.ResolvedContent ?? string.Empty, createBackup: true, ct).ConfigureAwait(false)
+                };
+
+                applied.Add(record);
+            }
+
+            return applied;
+        }
+        catch
+        {
+            // Roll back all committed steps in reverse order cleanly so workspace stays atomic
+            for (int i = applied.Count - 1; i >= 0; i--)
+            {
+                try
+                {
+                    await _fileOps.RevertChangeAsync(applied[i], CancellationToken.None).ConfigureAwait(false);
+                }
+                catch { }
+            }
+            throw;
+        }
     }
 
     /// <summary>

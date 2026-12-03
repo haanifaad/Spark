@@ -61,15 +61,16 @@ public sealed class ComputerUseOrchestrator
                 var step = await _engine.ExecuteStepAsync(session.SessionId, ct).ConfigureAwait(false);
                 if (step == null) break;
 
-                // Monitor verification for stuck loops
+                // Monitor verification for stuck identical frames (3 consecutive unchanged halts cleanly)
                 if (step.Verification?.Status == VerificationStatus.ScreenUnchanged)
                 {
                     consecutiveUnchangedSteps++;
                     if (consecutiveUnchangedSteps >= 3)
                     {
                         _eventHub.PublishLog(ComputerUseLogLevel.Warning, "Orchestrator",
-                            "Action executed 3 consecutive times with no perceptible UI change. Requesting replanning.");
-                        consecutiveUnchangedSteps = 0;
+                            "Action executed 3 consecutive times with identical visual frame. Halting loop safely.");
+                        _engine.StopSession(session.SessionId, "Halted after 3 consecutive identical visual frames.");
+                        break;
                     }
                 }
                 else

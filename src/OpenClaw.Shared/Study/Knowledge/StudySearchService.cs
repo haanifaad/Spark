@@ -21,11 +21,16 @@ public sealed class StudySearchService : IStudySearchService
 {
     private readonly IStudyDataStore _dataStore;
     private readonly ISparkDatabaseService? _databaseService;
+    private readonly IStudyEmbeddingProvider? _embeddingProvider;
 
-    public StudySearchService(IStudyDataStore dataStore, ISparkDatabaseService? databaseService = null)
+    public StudySearchService(
+        IStudyDataStore dataStore,
+        ISparkDatabaseService? databaseService = null,
+        IStudyEmbeddingProvider? embeddingProvider = null)
     {
         _dataStore = dataStore ?? throw new ArgumentNullException(nameof(dataStore));
         _databaseService = databaseService;
+        _embeddingProvider = embeddingProvider;
     }
 
     public async Task<StudySearchResponse> SearchAsync(StudySearchRequest request, CancellationToken ct = default)
@@ -38,12 +43,32 @@ public sealed class StudySearchService : IStudySearchService
             return new StudySearchResponse(string.Empty, 0, [], sw.ElapsedMilliseconds, request.SearchMode);
         }
 
+        // Automatically compute dense query embedding if requested or hybrid mode without caller-supplied vector
+        var effectiveRequest = request;
+        if (request.QueryEmbedding == null && request.SearchMode != SearchMode.LexicalOnly && _embeddingProvider != null)
+        {
+            try
+            {
+                var settings = await _dataStore.GetStudyDivisionSettingsAsync(request.UserId, ct).ConfigureAwait(false);
+                var emb = await _embeddingProvider.EmbedTextAsync(
+                    request.Query,
+                    settings.EmbeddingProviderMode,
+                    settings.OllamaEmbeddingModel,
+                    ct).ConfigureAwait(false);
+                effectiveRequest = request with { QueryEmbedding = emb.Vector };
+            }
+            catch
+            {
+                // Proceed with lexical + any precomputed fallback
+            }
+        }
+
         // 1. Try SQLite FTS5 + Vector Hybrid search if databaseService is available
         if (_databaseService != null)
         {
             try
             {
-                var dbResults = await SearchDatabaseAsync(request, sw, ct).ConfigureAwait(false);
+                var dbResults = await SearchDatabaseAsync(effectiveRequest, sw, ct).ConfigureAwait(false);
                 if (dbResults != null && dbResults.TotalMatches > 0)
                 {
                     return dbResults;
@@ -56,7 +81,7 @@ public sealed class StudySearchService : IStudySearchService
         }
 
         // 2. Fallback in-memory grounded search over IStudyDataStore chunks
-        return await SearchDataStoreAsync(request, sw, ct).ConfigureAwait(false);
+        return await SearchDataStoreAsync(effectiveRequest, sw, ct).ConfigureAwait(false);
     }
 
     private static readonly HashSet<string> StopWords = new(StringComparer.OrdinalIgnoreCase)

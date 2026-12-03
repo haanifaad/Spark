@@ -448,19 +448,19 @@
                                 </Grid.RowDefinitions>
 
                                 <ComboBox Grid.Row="0" Grid.Column="0" x:Name="SpeakingProviderCombo" Header="TTS Provider" HorizontalAlignment="Stretch" SelectionChanged="OnSpeakingProviderChanged">
-                                    <ComboBoxItem Content="EdgeTTS (Microsoft Neural)" Tag="EdgeTTS" IsSelected="True"/>
+                                    <ComboBoxItem Content="Kokoro (Local Neural)" Tag="Kokoro" IsSelected="True"/>
+                                    <ComboBoxItem Content="Piper (Local Neural)" Tag="Piper"/>
+                                    <ComboBoxItem Content="System (Windows SAPI)" Tag="System"/>
                                     <ComboBoxItem Content="ElevenLabs" Tag="ElevenLabs"/>
                                     <ComboBoxItem Content="OpenAI TTS" Tag="OpenAI"/>
-                                    <ComboBoxItem Content="Kokoro (Local Neural)" Tag="Kokoro"/>
-                                    <ComboBoxItem Content="System (Windows SAPI)" Tag="System"/>
                                     <ComboBoxItem Content="Custom TTS Endpoint" Tag="Custom"/>
                                 </ComboBox>
 
                                 <ComboBox Grid.Row="0" Grid.Column="1" x:Name="SpeakingVoiceCombo" Header="Voice &amp; Accent" HorizontalAlignment="Stretch">
-                                    <ComboBoxItem Content="en-US-GuyNeural (Male - English US)" Tag="en-US-GuyNeural" IsSelected="True"/>
-                                    <ComboBoxItem Content="en-US-JennyNeural (Female - English US)" Tag="en-US-JennyNeural"/>
-                                    <ComboBoxItem Content="ml-IN-SobhanaNeural (Female - Malayalam)" Tag="ml-IN-SobhanaNeural"/>
-                                    <ComboBoxItem Content="ml-IN-MidhunNeural (Male - Malayalam)" Tag="ml-IN-MidhunNeural"/>
+                                    <ComboBoxItem Content="af_heart (Kokoro Female - US)" Tag="af_heart" IsSelected="True"/>
+                                    <ComboBoxItem Content="af_bella (Kokoro Female - US)" Tag="af_bella"/>
+                                    <ComboBoxItem Content="am_adam (Kokoro Male - US)" Tag="am_adam"/>
+                                    <ComboBoxItem Content="bf_emma (Kokoro Female - UK)" Tag="bf_emma"/>
                                     <ComboBoxItem Content="ElevenLabs Charon (Male - Deep)" Tag="Charon"/>
                                     <ComboBoxItem Content="ElevenLabs Rachel (Female - Calm)" Tag="Rachel"/>
                                     <ComboBoxItem Content="OpenAI Alloy" Tag="alloy"/>
@@ -482,7 +482,7 @@
                                 </ComboBox>
 
                                 <StackPanel Grid.Row="2" Grid.ColumnSpan="2" Spacing="6">
-                                    <TextBlock Text="Speaking API Key (Optional for EdgeTTS / System)" Style="{StaticResource CaptionTextBlockStyle}"/>
+                                    <TextBlock Text="Speaking API Key (Optional for Kokoro / Piper / System)" Style="{StaticResource CaptionTextBlockStyle}"/>
                                     <Grid ColumnSpacing="8">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>

@@ -40,7 +40,9 @@ public static class SecurityReportGenerator
         sb.AppendLine($"| **High** | {session.HighCount} |");
         sb.AppendLine($"| **Medium** | {session.MediumCount} |");
         sb.AppendLine($"| **Low** | {session.LowCount} |");
-        sb.AppendLine($"| **Total Verified Findings** | **{session.TotalFindings}** |");
+        sb.AppendLine($"| **PoC-Verified Findings** | **{session.PoCVerifiedCount}** |");
+        sb.AppendLine($"| **Static Heuristic Candidates** | **{session.StaticHeuristicCount}** |");
+        sb.AppendLine($"| **Total Findings** | **{session.TotalFindings}** |");
         sb.AppendLine();
 
         sb.AppendLine("## Summary by Vulnerability Type");
@@ -58,20 +60,20 @@ public static class SecurityReportGenerator
             {
                 foreach (var f in classFindings)
                 {
-                    sb.AppendLine($"- **[{f.Id}] {f.Title}** ({f.Severity}): {f.Summary}");
+                    sb.AppendLine($"- **[{f.Id}] {f.Title}** ({f.Severity} · `{f.VerificationStatus}`): {f.Summary}");
                 }
             }
             sb.AppendLine();
         }
 
-        sb.AppendLine("## Detailed Exploitation Evidence & Proofs-of-Concept");
+        sb.AppendLine("## Detailed Exploitation Evidence & Verification Provenance");
         sb.AppendLine();
-        sb.AppendLine("> **Note:** In alignment with the Shannon testing doctrine, every finding below was independently verified with concrete impact proof.");
+        sb.AppendLine("> **Provenance Rule:** Findings marked `PoCVerified` have live HTTP/Playwright response proof; findings marked `StaticHeuristic` or `Hypothesis` originate from static source inspection (SAST/Bandit) and have not been live-exploited.");
         sb.AppendLine();
 
         if (session.Findings.Count == 0)
         {
-            sb.AppendLine("*No active vulnerabilities met the proof-of-concept verification criteria.*");
+            sb.AppendLine("*No static heuristic candidates or PoC-verified vulnerabilities were identified in scope.*");
         }
         else
         {
@@ -80,6 +82,7 @@ public static class SecurityReportGenerator
                 sb.AppendLine($"### {finding.Id}: {finding.Title}");
                 sb.AppendLine();
                 sb.AppendLine("**Summary:**");
+                sb.AppendLine($"- **Verification Status:** `{finding.VerificationStatus}`");
                 sb.AppendLine($"- **Vulnerable Location:** `{finding.VulnerableEndpoint}`");
                 if (!string.IsNullOrEmpty(finding.SourceFile))
                 {
@@ -180,7 +183,8 @@ public static class SecurityReportGenerator
                                 properties = new
                                 {
                                     cwe = f.CweId ?? "CWE-Other",
-                                    confidence = f.Confidence.ToString()
+                                    confidence = f.Confidence.ToString(),
+                                    verificationStatus = f.VerificationStatus.ToString()
                                 }
                             }).ToArray()
                         }
@@ -189,7 +193,12 @@ public static class SecurityReportGenerator
                     {
                         ruleId = f.Id,
                         level = MapSeverityToSarifLevel(f.Severity),
-                        message = new { text = $"{f.Title}: {f.Summary}. Impact: {f.ProofOfImpact}" },
+                        message = new { text = $"[{f.VerificationStatus}] {f.Title}: {f.Summary}. Impact: {f.ProofOfImpact}" },
+                        properties = new
+                        {
+                            verificationStatus = f.VerificationStatus.ToString(),
+                            verificationEvidence = f.VerificationEvidence
+                        },
                         locations = new[]
                         {
                             new

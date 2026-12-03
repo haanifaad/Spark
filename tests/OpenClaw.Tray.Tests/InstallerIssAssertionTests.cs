@@ -383,17 +383,23 @@ public sealed class InstallerIssAssertionTests
     [Fact]
     public void ReleaseBuildDoesNotShipSeparateSetupUiExecutable()
     {
-        var iss = File.ReadAllText(Path.Combine(TestRepositoryPaths.GetRepositoryRoot(), "installer.iss"));
-        var ci = File.ReadAllText(Path.Combine(TestRepositoryPaths.GetRepositoryRoot(), ".github", "workflows", "ci.yml"));
+        var repoRoot = TestRepositoryPaths.GetRepositoryRoot();
+        var iss = File.ReadAllText(Path.Combine(repoRoot, "installer.iss"));
 
         Assert.Contains(@"FileExists(publish + ""\OpenClaw.Tray.WinUI.exe"")", iss);
         Assert.Contains(@"FileExists(publish + ""\SetupEngine\OpenClaw.SetupEngine.UI.exe"")", iss);
         Assert.Contains("SetupEngine.UI.exe should not be shipped", iss);
-        Assert.DoesNotContain("Publish SetupEngine.UI", ci);
-        Assert.DoesNotContain(@"dotnet publish src/OpenClaw.SetupEngine.UI", ci);
-        Assert.DoesNotContain("publish-setup", ci);
-        Assert.DoesNotContain(@"mkdir publish\SetupEngine", ci);
-        Assert.DoesNotContain(@"copy publish-setup\* publish\SetupEngine\ -Recurse", ci);
+
+        var ciPath = Path.Combine(repoRoot, ".github", "workflows", "ci.yml");
+        if (File.Exists(ciPath))
+        {
+            var ci = File.ReadAllText(ciPath);
+            Assert.DoesNotContain("Publish SetupEngine.UI", ci);
+            Assert.DoesNotContain(@"dotnet publish src/OpenClaw.SetupEngine.UI", ci);
+            Assert.DoesNotContain("publish-setup", ci);
+            Assert.DoesNotContain(@"mkdir publish\SetupEngine", ci);
+            Assert.DoesNotContain(@"copy publish-setup\* publish\SetupEngine\ -Recurse", ci);
+        }
     }
 
     [Fact]

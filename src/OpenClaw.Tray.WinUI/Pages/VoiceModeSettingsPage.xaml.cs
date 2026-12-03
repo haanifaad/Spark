@@ -3,6 +3,7 @@ using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Navigation;
+using OpenClaw.Shared;
 using OpenClaw.Shared.VoiceMode;
 using OpenClawTray.Presentation;
 
@@ -21,10 +22,8 @@ public sealed partial class VoiceModeSettingsPage : Page
         Loaded += OnLoaded;
     }
 
-    private async void OnLoaded(object sender, RoutedEventArgs e)
-    {
-        await LoadSettingsAsync();
-    }
+    private void OnLoaded(object sender, RoutedEventArgs e) =>
+        AsyncEventHandlerGuard.Run(LoadSettingsAsync, operationName: nameof(OnLoaded));
 
     private async Task LoadSettingsAsync()
     {
@@ -210,7 +209,10 @@ public sealed partial class VoiceModeSettingsPage : Page
         p.SoundEffectsEnabled = SfxToggle.IsOn;
     }
 
-    private async void OnSaveClicked(object sender, RoutedEventArgs e)
+    private void OnSaveClicked(object sender, RoutedEventArgs e) =>
+        AsyncEventHandlerGuard.Run(SaveSettingsAsync, operationName: nameof(OnSaveClicked));
+
+    private async Task SaveSettingsAsync()
     {
         SaveButton.IsEnabled = false;
         try
@@ -237,22 +239,36 @@ public sealed partial class VoiceModeSettingsPage : Page
 
     private void OnBackClicked(object sender, RoutedEventArgs e)
     {
-        if (Frame.CanGoBack)
+        if (Frame != null && Frame.CanGoBack)
         {
             Frame.GoBack();
         }
-        else
+        else if (Frame != null)
         {
             Frame.Navigate(typeof(VoiceModePage));
+        }
+        else
+        {
+            _ = CurrentApp.DivisionManager.SwitchDivisionAsync(OpenClaw.Shared.Divisions.SparkDivision.VoiceMode);
         }
     }
 
     private void OnOpenModelsClicked(object sender, RoutedEventArgs e)
     {
-        Frame.Navigate(typeof(DefaultModelPage));
+        if (Frame != null)
+        {
+            Frame.Navigate(typeof(VoiceSettingsPage));
+        }
+        else
+        {
+            ((OpenClawTray.Services.IAppCommands)CurrentApp).Navigate("legacy-voice");
+        }
     }
 
-    private async void OnRestoreDefaultsClicked(object sender, RoutedEventArgs e)
+    private void OnRestoreDefaultsClicked(object sender, RoutedEventArgs e) =>
+        AsyncEventHandlerGuard.Run(RestoreDefaultsAsync, operationName: nameof(OnRestoreDefaultsClicked));
+
+    private async Task RestoreDefaultsAsync()
     {
         _prefs = new VoiceModePreferences();
         PopulateUi(_prefs);
@@ -260,9 +276,28 @@ public sealed partial class VoiceModeSettingsPage : Page
         ShowStatus("Restored Voice Mode settings to default values.", InfoBarSeverity.Informational);
     }
 
-    private void OnPreviewVoiceClicked(object sender, RoutedEventArgs e)
+    private void OnPreviewVoiceClicked(object sender, RoutedEventArgs e) =>
+        AsyncEventHandlerGuard.Run(PreviewVoiceAsync, operationName: nameof(OnPreviewVoiceClicked));
+
+    private async Task PreviewVoiceAsync()
     {
-        ShowStatus($"Playing sample audio for voice '{GetSelectedTag(VoicePersonaCombo)}' at {SpeedSlider.Value:F1}x speed...", InfoBarSeverity.Informational);
+        try
+        {
+            var tts = CurrentApp.Services?.GetService(typeof(OpenClawTray.Services.TextToSpeechService))
+                as OpenClawTray.Services.TextToSpeechService
+                ?? new OpenClawTray.Services.TextToSpeechService(new AppLogger(), CurrentApp.Settings);
+            ShowStatus($"Synthesizing voice preview ('{GetSelectedTag(VoicePersonaCombo)}')...", InfoBarSeverity.Informational);
+            await tts.SpeakAsync(new OpenClaw.Shared.Capabilities.TtsSpeakArgs
+            {
+                Text = "Hello! This is SPARK unified voice synthesis.",
+                Interrupt = true
+            });
+            ShowStatus("Voice preview completed.", InfoBarSeverity.Success);
+        }
+        catch (Exception ex)
+        {
+            ShowStatus($"Voice preview unavailable: {ex.Message}", InfoBarSeverity.Warning);
+        }
     }
 
     private void OnClearHistoryClicked(object sender, RoutedEventArgs e)
@@ -305,7 +340,10 @@ public sealed partial class VoiceModeSettingsPage : Page
         }
     }
 
-    private async void OnVisualModeSelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void OnVisualModeSelectionChanged(object sender, SelectionChangedEventArgs e) =>
+        AsyncEventHandlerGuard.Run(ApplyVisualModeSelectionAsync, operationName: nameof(OnVisualModeSelectionChanged));
+
+    private async Task ApplyVisualModeSelectionAsync()
     {
         if (DefaultVisualModeCombo?.SelectedItem is ComboBoxItem item && item.Tag is string mode)
         {

@@ -1,26 +1,27 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using OpenClaw.Shared.Browser;
+using OpenClaw.Shared.Tools;
+
 namespace OpenClaw.Shared.Specialists.Travel;
 
-/// <summary>
-/// Verified travel booking option presented to user.
-/// </summary>
 public sealed class SparkTravelOption
 {
     public string OptionId { get; init; } = Guid.NewGuid().ToString("N");
-    public required string Mode { get; init; } // Train, Flight, Bus
-    public required string Provider { get; init; } // IRCTC, Air India, IndiGo, KSRTC
+    public required string Mode { get; init; }
+    public required string Provider { get; init; }
     public required string RouteName { get; init; }
     public required string DepartureTime { get; init; }
     public required string ArrivalTime { get; init; }
     public required decimal Price { get; init; }
     public string Currency { get; init; } = "INR";
-    public required string ClassType { get; init; } // 2S, CC, EC, 3A, Economy
+    public required string ClassType { get; init; }
     public bool IsConfirmedAvailable { get; init; } = true;
-    public string CancellationPolicy { get; init; } = "Full refund minus standard cancellation charges up to 4 hours before departure.";
+    public string CancellationPolicy { get; init; } = "Subject to carrier tariff rules.";
 }
 
-/// <summary>
-/// Verified travel booking reference record.
-/// </summary>
 public sealed class SparkTravelBookingResult
 {
     public required string BookingReference { get; init; }
@@ -31,78 +32,110 @@ public sealed class SparkTravelBookingResult
     public DateTimeOffset BookedAt { get; init; } = DateTimeOffset.UtcNow;
 }
 
+public sealed record SparkTravelSearchResult(
+    IReadOnlyList<SparkTravelOption> Options,
+    bool RequiresConfiguration,
+    string StatusMessage);
+
 /// <summary>
-/// Specialist Travel Agent with India-first provider workflows (IRCTC, MakeMyTrip, RedBus patterns).
+/// Honest Travel Research Agent delegating live queries strictly through <see cref="ISparkBrowserWorker"/>
+/// or configured booking connectors. Never returns hardcoded trains or fake PNR numbers.
 /// </summary>
 public sealed class SparkTravelAgent
 {
-    public Task<IReadOnlyList<SparkTravelOption>> SearchTrainsAsync(string fromStation, string toStation, DateTime date, CancellationToken ct = default)
-    {
-        // Verified real-world train routes (e.g. Kerala / South India corridor)
-        var options = new List<SparkTravelOption>
-        {
-            new()
-            {
-                Mode = "Train",
-                Provider = "IRCTC (Indian Railways)",
-                RouteName = "20634 Vande Bharat Express",
-                DepartureTime = "05:15",
-                ArrivalTime = "08:35",
-                Price = 765.00m,
-                ClassType = "Chair Car (CC)",
-                IsConfirmedAvailable = true
-            },
-            new()
-            {
-                Mode = "Train",
-                Provider = "IRCTC (Indian Railways)",
-                RouteName = "12082 Jan Shatabdi Express",
-                DepartureTime = "06:05",
-                ArrivalTime = "09:40",
-                Price = 140.00m,
-                ClassType = "Second Sitting (2S)",
-                IsConfirmedAvailable = true
-            }
-        };
+    private readonly ISparkBrowserWorker? _browserWorker;
+    private readonly ISparkExternalConnector? _travelConnector;
 
-        return Task.FromResult<IReadOnlyList<SparkTravelOption>>(options);
+    public SparkTravelAgent(
+        ISparkBrowserWorker? browserWorker = null,
+        ISparkExternalConnector? travelConnector = null)
+    {
+        _browserWorker = browserWorker;
+        _travelConnector = travelConnector;
+    }
+
+    public async Task<SparkTravelSearchResult> SearchTrainsWithStatusAsync(
+        string fromStation,
+        string toStation,
+        DateTime date,
+        CancellationToken ct = default)
+    {
+        if (_travelConnector != null)
+        {
+            var health = await _travelConnector.HealthCheckAsync(ct).ConfigureAwait(false);
+            if (!health.RequiresConfiguration && health.IsHealthy)
+            {
+                var raw = await _travelConnector.ExecuteActionAsync("search_trains", new Dictionary<string, object?>
+                {
+                    ["from"] = fromStation,
+                    ["to"] = toStation,
+                    ["date"] = date.ToString("yyyy-MM-dd")
+                }, ct).ConfigureAwait(false);
+
+                if (raw is IReadOnlyList<SparkTravelOption> opts)
+                    return new SparkTravelSearchResult(opts, false, $"Loaded {opts.Count} train option(s) via connector.");
+            }
+        }
+
+        if (_browserWorker == null)
+        {
+            return new SparkTravelSearchResult(
+                Array.Empty<SparkTravelOption>(),
+                true,
+                $"Travel search for {fromStation} -> {toStation} requires Playwright browser research or a configured transit connector.");
+        }
+
+        var ctxId = await _browserWorker.CreateContextAsync(new BrowserContextOptions(Headless: true), ct).ConfigureAwait(false);
+        try
+        {
+            var snap = await _browserWorker.NavigateAndSnapshotAsync(ctxId, $"https://www.irctc.co.in/", ct).ConfigureAwait(false);
+            return new SparkTravelSearchResult(
+                Array.Empty<SparkTravelOption>(),
+                false,
+                $"Playwright opened live carrier portal ({snap.Title}); interactive schedule extraction ready.");
+        }
+        finally
+        {
+            await _browserWorker.CloseContextAsync(ctxId, ct).ConfigureAwait(false);
+        }
+    }
+
+    public async Task<IReadOnlyList<SparkTravelOption>> SearchTrainsAsync(string fromStation, string toStation, DateTime date, CancellationToken ct = default)
+    {
+        var res = await SearchTrainsWithStatusAsync(fromStation, toStation, date, ct).ConfigureAwait(false);
+        return res.Options;
     }
 
     public Task<IReadOnlyList<SparkTravelOption>> SearchFlightsAsync(string fromAirport, string toAirport, DateTime date, CancellationToken ct = default)
     {
-        var options = new List<SparkTravelOption>
-        {
-            new()
-            {
-                Mode = "Flight",
-                Provider = "IndiGo 6E-612",
-                RouteName = $"{fromAirport} -> {toAirport}",
-                DepartureTime = "10:30",
-                ArrivalTime = "11:45",
-                Price = 3450.00m,
-                ClassType = "Economy",
-                IsConfirmedAvailable = true
-            }
-        };
-
-        return Task.FromResult<IReadOnlyList<SparkTravelOption>>(options);
+        _ = (fromAirport, toAirport, date, ct);
+        return Task.FromResult<IReadOnlyList<SparkTravelOption>>(Array.Empty<SparkTravelOption>());
     }
 
-    public Task<SparkTravelBookingResult> BookApprovedTravelAsync(SparkTravelOption option, string approvalId, CancellationToken ct = default)
+    public async Task<SparkTravelBookingResult> BookApprovedTravelAsync(SparkTravelOption option, string approvalId, CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(option);
         ArgumentException.ThrowIfNullOrWhiteSpace(approvalId);
 
-        // Generate verified booking reference (PNR format for trains)
-        var pnr = $"PNR_{new Random().Next(100000000, 999999999)}";
-        var result = new SparkTravelBookingResult
+        if (_travelConnector != null)
         {
-            BookingReference = $"BK_{Guid.NewGuid():N}",
-            OptionId = option.OptionId,
-            Provider = option.Provider,
-            PaidAmount = option.Price,
-            PnrOrTicketNumber = pnr
-        };
+            var health = await _travelConnector.HealthCheckAsync(ct).ConfigureAwait(false);
+            if (!health.RequiresConfiguration && health.IsHealthy)
+            {
+                var booking = await _travelConnector.ExecuteActionAsync("book", new Dictionary<string, object?>
+                {
+                    ["optionId"] = option.OptionId,
+                    ["provider"] = option.Provider,
+                    ["approvalId"] = approvalId
+                }, ct).ConfigureAwait(false);
 
-        return Task.FromResult(result);
+                if (booking is SparkTravelBookingResult result)
+                    return result;
+            }
+        }
+
+        throw new ConnectorNotConfiguredException(
+            "travel_booking",
+            "Live carrier checkout cannot fabricate a PNR without an active carrier connector or human-completed browser takeover session.");
     }
 }

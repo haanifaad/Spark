@@ -5,13 +5,33 @@ using OpenClawTray.Presentation;
 
 namespace OpenClawTray.Pages;
 
-public sealed partial class SparkAutonomousAgentPage : Page
+public sealed partial class SparkAutonomousAgentPage : Page, INavigationAware
 {
     private SparkAutonomousAgentViewModel? _viewModel;
+    private SparkAutonomousAgentViewModel? _attachedViewModel;
 
     public SparkAutonomousAgentPage()
     {
         InitializeComponent();
+        NavigationCacheMode = NavigationCacheMode.Required;
+    }
+
+    public void Activate(object? parameter)
+    {
+        if (_viewModel == null &&
+            Application.Current is App app &&
+            app.Services?.GetService(typeof(SparkAutonomousAgentViewModel)) is SparkAutonomousAgentViewModel resolvedVm)
+        {
+            Initialize(resolvedVm);
+            return;
+        }
+
+        _viewModel?.Activate(parameter);
+    }
+
+    public void Deactivate()
+    {
+        _viewModel?.Deactivate();
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
@@ -33,6 +53,12 @@ public sealed partial class SparkAutonomousAgentPage : Page
 
     private void AttachViewModel(SparkAutonomousAgentViewModel vm)
     {
+        if (ReferenceEquals(_attachedViewModel, vm))
+        {
+            vm.Activate(null);
+            return;
+        }
+        _attachedViewModel = vm;
         vm.PropertyChanged += (s, args) =>
         {
             DispatcherQueue.TryEnqueue(() =>

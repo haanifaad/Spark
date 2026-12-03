@@ -101,7 +101,7 @@ public sealed class SparkDirectChatDataProvider : IChatDataProvider
 
         try
         {
-            _discoveredModels = await _inference.ListAvailableModelsAsync(cancellationToken).ConfigureAwait(false);
+            _discoveredModels = await _inference.DiscoverAvailableModelsAsync(cancellationToken).ConfigureAwait(false);
         }
         catch
         {
@@ -388,11 +388,9 @@ public sealed class SparkDirectChatDataProvider : IChatDataProvider
             {
                 try
                 {
-                    var globalMemories = await _memoryStore.SearchAsync(message, scope: "global", limit: 3, cancellationToken: runCts.Token).ConfigureAwait(false);
-                    var chatMemories = await _memoryStore.SearchAsync(message, scope: "chat", limit: 3, cancellationToken: runCts.Token).ConfigureAwait(false);
-
-                    var facts = globalMemories.Concat(chatMemories)
-                        .Where(m => m.ConfidenceScore >= 0.5)
+                    var memories = await _memoryStore.GetRelevantMemoriesAsync(message, limit: 5, ct: runCts.Token).ConfigureAwait(false);
+                    var facts = memories
+                        .Where(m => m.Confidence >= 0.5)
                         .GroupBy(m => m.Content, StringComparer.OrdinalIgnoreCase)
                         .Select(g => g.First())
                         .Take(5)
@@ -424,7 +422,27 @@ public sealed class SparkDirectChatDataProvider : IChatDataProvider
                 callbacks: callbacks,
                 ct: runCts.Token).ConfigureAwait(false);
 
-            if (result.Success)
+            if (result.StopReason == AgentStopReason.UserCancelled || runCts.IsCancellationRequested)
+            {
+                ApplyTimelineEvent(threadId, new ChatStatusEvent("Response stopped by user.", ChatTone.Warning));
+                ApplyTimelineEvent(threadId, new ChatTurnEndEvent());
+
+                var abortedText = !string.IsNullOrWhiteSpace(result.FinalText)
+                    ? $"{result.FinalText}\n\n[aborted by user]"
+                    : "[aborted by user]";
+
+                thread.History.Add(new PersistedChatMessage
+                {
+                    Role = "assistant",
+                    Content = abortedText,
+                    DisplayContent = abortedText,
+                    Timestamp = DateTimeOffset.UtcNow,
+                    ModelUsed = thread.Model
+                });
+                await SaveThreadAsync(thread).ConfigureAwait(false);
+                PublishChanged();
+            }
+            else if (result.Success)
             {
                 if (!string.IsNullOrWhiteSpace(result.FinalText))
                 {
@@ -465,15 +483,15 @@ public sealed class SparkDirectChatDataProvider : IChatDataProvider
                                 lower.Contains("i use") ||
                                 lower.Contains("i am using"))
                             {
-                                await _memoryStore.StoreMemoryAsync(new SparkMemoryItem
+                                await _memoryStore.RememberAsync(new MemoryRecord
                                 {
                                     Id = $"mem_chat_{Guid.NewGuid():N}",
                                     Content = message.Trim(),
-                                    Category = SparkMemoryCategory.UserFact,
-                                    Scope = "chat",
-                                    SourceDivision = SparkDivision.Chat,
-                                    ConfidenceScore = 0.9,
-                                    TrustTier = MemoryTrustTier.Standard,
+                                    Category = MemoryCategory.GeneralFact,
+                                    Scope = MemoryScope.Semantic,
+                                    SourceSessionId = threadId,
+                                    Confidence = 0.9,
+                                    TrustLevel = MemoryTrustLevel.UserExplicit,
                                     Tags = ["chat", "user_fact"]
                                 }).ConfigureAwait(false);
                             }
@@ -725,7 +743,7 @@ public sealed class SparkDirectChatDataProvider : IChatDataProvider
     private ChatDataSnapshot BuildSnapshot()
     {
         var threads = new List<ChatThread>();
-        var activeRuns = new Dictionary<string, ChatActiveRun>();
+        var timelines = new Dictionary<string, ChatTimelineState>(StringComparer.Ordinal);
 
         lock (_threads)
         {
@@ -733,45 +751,40 @@ public sealed class SparkDirectChatDataProvider : IChatDataProvider
             {
                 var t = kvp.Value;
                 _timelines.TryGetValue(t.Id, out var timeline);
+                timelines[t.Id] = timeline ?? (ChatTimelineState.Initial() with { HistoryLoaded = true });
+
                 threads.Add(new ChatThread
                 {
                     Id = t.Id,
                     Title = t.Title,
-                    Model = t.Model,
-                    ThinkingLevel = t.ThinkingLevel,
-                    AllowAllTools = t.AllowAllTools,
-                    IsSuspended = t.IsSuspended,
-                    CreatedAt = t.CreatedAt,
-                    UpdatedAt = t.UpdatedAt,
-                    Timeline = timeline?.Items ?? Array.Empty<ChatTimelineItem>()
+                    AgentId = "spark:chat",
+                    Status = ChatThreadStatus.Created,
+                    Activity = ChatActivity.Idle
                 });
             }
         }
 
-        foreach (var kvp in _activeRuns)
-        {
-            activeRuns[kvp.Key] = new ChatActiveRun(kvp.Key, "running", DateTimeOffset.UtcNow);
-        }
-
-        var models = _discoveredModels.Select(m => new ChatModelChoice(
+        var modelChoices = _discoveredModels.Select(m => new ChatModelChoice(
             m.ModelId,
             $"{m.DisplayName} ({m.Provider})",
             m.Provider.ToString().ToLowerInvariant())).ToList();
 
-        if (models.Count == 0)
+        if (modelChoices.Count == 0)
         {
-            models.Add(new ChatModelChoice("qwen2.5-coder:7b", "Qwen 2.5 Coder 7B (Local Ollama)", "ollama"));
-            models.Add(new ChatModelChoice("gemini-2.5-flash", "Gemini 2.5 Flash (Google Cloud)", "google"));
+            modelChoices.Add(new ChatModelChoice("qwen2.5-coder:7b", "Qwen 2.5 Coder 7B (Local Ollama)", "ollama"));
+            modelChoices.Add(new ChatModelChoice("gemini-2.5-flash", "Gemini 2.5 Flash (Google Cloud)", "google"));
         }
 
-        return new ChatDataSnapshot
-        {
-            Threads = threads,
-            ActiveRuns = activeRuns,
-            AvailableModels = models,
-            SelectedThreadId = _defaultThreadId,
-            ComposeTarget = new ChatComposeTarget("direct", _defaultThreadId)
-        };
+        var availableModelIds = modelChoices.Select(m => m.Id).ToArray();
+
+        return new ChatDataSnapshot(
+            Threads: threads.ToArray(),
+            Timelines: timelines,
+            DefaultThreadId: _defaultThreadId,
+            ConnectionStatus: "Direct (Standalone)",
+            AvailableModels: availableModelIds,
+            ComposeTarget: new ChatComposeTarget(_defaultThreadId, IsReady: true),
+            ModelChoices: modelChoices);
     }
 
     private void PublishChanged()

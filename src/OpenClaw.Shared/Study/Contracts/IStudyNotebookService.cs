@@ -84,4 +84,42 @@ public interface IStudyNotebookService
         string artifactId,
         string userId = "default",
         CancellationToken ct = default);
+
+    Task<StudyNotebook> RenameNotebookAsync(
+        string notebookId,
+        string newTitle,
+        string? newDescription = null,
+        string userId = "default",
+        CancellationToken ct = default);
+
+    Task<StudyNotebook> DuplicateNotebookAsync(
+        string notebookId,
+        string? newTitle = null,
+        string userId = "default",
+        CancellationToken ct = default);
+
+    Task<IReadOnlyList<StudyNotebook>> SearchNotebooksAsync(
+        string query,
+        string userId = "default",
+        CancellationToken ct = default);
+
+    Task<IReadOnlyList<StudyNotebookMessage>> ListNotebookMessagesAsync(
+        string notebookId,
+        string userId = "default",
+        CancellationToken ct = default);
+
+    Task<StudyNotebookMessage> AddNotebookMessageAsync(
+        StudyNotebookMessage message,
+        string userId = "default",
+        CancellationToken ct = default);
+
+    Task<bool> ClearNotebookMessagesAsync(
+        string notebookId,
+        string userId = "default",
+        CancellationToken ct = default);
+
+    Task<string> ExportNotebookMarkdownAsync(
+        string notebookId,
+        string userId = "default",
+        CancellationToken ct = default);
 }

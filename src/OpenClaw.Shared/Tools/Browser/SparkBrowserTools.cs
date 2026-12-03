@@ -18,7 +18,7 @@ public class SparkBrowserNavigateTool : ISparkTool
 
     public SparkBrowserNavigateTool(HttpClient? httpClient = null)
     {
-        _httpClient = httpClient ?? new HttpClient();
+        _httpClient = httpClient ?? OpenClaw.Shared.Browser.BrowserSsrfGuard.CreateSsrfSafeHttpClient();
         Metadata = new SparkToolMetadata
         {
             Id = "browser_navigate",
@@ -47,6 +47,12 @@ public class SparkBrowserNavigateTool : ISparkTool
         if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
         {
             return SparkToolExecutionResponse.Fail(Metadata.Id, "Only absolute HTTP and HTTPS URLs are allowed.", Metadata.RiskLevel, TimeSpan.Zero);
+        }
+
+        var pinned = await OpenClaw.Shared.Browser.BrowserSsrfGuard.ValidateAndResolveAsync(rawUrl, ct: cancellationToken).ConfigureAwait(false);
+        if (!pinned.IsAllowed)
+        {
+            return SparkToolExecutionResponse.Fail(Metadata.Id, $"Navigation blocked by DNS-pinned SSRF guard: {pinned.BlockReason}", Metadata.RiskLevel, TimeSpan.Zero);
         }
 
         try
@@ -168,7 +174,7 @@ public class SparkBrowserDownloadTool : ISparkTool
     public SparkBrowserDownloadTool(SparkFilesystemBoundary boundary, HttpClient? httpClient = null)
     {
         _boundary = boundary;
-        _httpClient = httpClient ?? new HttpClient();
+        _httpClient = httpClient ?? OpenClaw.Shared.Browser.BrowserSsrfGuard.CreateSsrfSafeHttpClient();
         Metadata = new SparkToolMetadata
         {
             Id = "browser_download",
@@ -199,6 +205,12 @@ public class SparkBrowserDownloadTool : ISparkTool
         if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
         {
             return SparkToolExecutionResponse.Fail(Metadata.Id, "Only absolute HTTP and HTTPS URLs are allowed.", Metadata.RiskLevel, TimeSpan.Zero);
+        }
+
+        var pinned = await OpenClaw.Shared.Browser.BrowserSsrfGuard.ValidateAndResolveAsync(rawUrl, ct: cancellationToken).ConfigureAwait(false);
+        if (!pinned.IsAllowed)
+        {
+            return SparkToolExecutionResponse.Fail(Metadata.Id, $"Navigation blocked by DNS-pinned SSRF guard: {pinned.BlockReason}", Metadata.RiskLevel, TimeSpan.Zero);
         }
 
         string fullDest;
@@ -299,6 +311,39 @@ public class SparkBrowserInteractTool : ISparkTool
                 DefaultTimeout = TimeSpan.FromSeconds(30),
                 InputSchemaJson = "{\"type\":\"object\",\"properties\":{\"field\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"},\"isSensitive\":{\"type\":\"boolean\"}},\"required\":[\"field\",\"value\"]}"
             },
+            "snapshot_ax" => new SparkToolMetadata
+            {
+                Id = "browser_snapshot_ax",
+                Name = "Live Browser AX Snapshot",
+                Description = "Captures an accessibility tree with deterministic @eN element references and DomSnapshotEpoch.",
+                Category = SparkToolCategory.Browser,
+                RiskLevel = SparkToolRiskLevel.Low,
+                RequiredPermissions = new List<string>(),
+                DefaultTimeout = TimeSpan.FromSeconds(20),
+                InputSchemaJson = "{\"type\":\"object\",\"properties\":{}}"
+            },
+            "click_ref" => new SparkToolMetadata
+            {
+                Id = "browser_click_ref",
+                Name = "Click Accessibility Ref",
+                Description = "Clicks an interactive element identified by @eN reference and expected DomSnapshotEpoch.",
+                Category = SparkToolCategory.Browser,
+                RiskLevel = SparkToolRiskLevel.High,
+                RequiredPermissions = new List<string> { "network:outbound" },
+                DefaultTimeout = TimeSpan.FromSeconds(30),
+                InputSchemaJson = "{\"type\":\"object\",\"properties\":{\"contextId\":{\"type\":\"string\"},\"refId\":{\"type\":\"string\"},\"epoch\":{\"type\":\"integer\"}},\"required\":[\"refId\",\"epoch\"]}"
+            },
+            "fill_secret" => new SparkToolMetadata
+            {
+                Id = "browser_fill_secret",
+                Name = "Fill Secret From Vault",
+                Description = "Injects a SparkCredentialVault secret into an @eN form field without exposing plaintext secrets to transcripts.",
+                Category = SparkToolCategory.Browser,
+                RiskLevel = SparkToolRiskLevel.Critical,
+                RequiredPermissions = new List<string> { "network:outbound", "vault:inject" },
+                DefaultTimeout = TimeSpan.FromSeconds(30),
+                InputSchemaJson = "{\"type\":\"object\",\"properties\":{\"contextId\":{\"type\":\"string\"},\"refId\":{\"type\":\"string\"},\"epoch\":{\"type\":\"integer\"},\"vaultKeyId\":{\"type\":\"string\"}},\"required\":[\"refId\",\"epoch\",\"vaultKeyId\"]}"
+            },
             _ => new SparkToolMetadata
             {
                 Id = "browser_screenshot",
@@ -348,6 +393,36 @@ public class SparkBrowserInteractTool : ISparkTool
                     snap = await _browserWorker.FillFieldAsync(field, value, isSensitive, cancellationToken).ConfigureAwait(false);
                     break;
                 }
+                case "click_ref":
+                {
+                    var ctxId = request.GetArgument<string>("contextId") ?? "default";
+                    var refId = request.GetArgument<string>("refId") ?? string.Empty;
+                    var epoch = request.GetArgument<int>("epoch", 0);
+                    var axSnap = await _browserWorker.ExecuteRefActionAsync(ctxId, new OpenClaw.Shared.Browser.BrowserRefAction("click", refId, epoch), cancellationToken).ConfigureAwait(false);
+                    return SparkToolExecutionResponse.Ok(Metadata.Id, new
+                    {
+                        contextId = axSnap.ContextId,
+                        epoch = axSnap.Epoch,
+                        url = axSnap.Url,
+                        title = axSnap.Title,
+                        axTree = axSnap.CompactMarkdownTree,
+                        refCount = axSnap.Refs.Count
+                    }, Metadata.RiskLevel, TimeSpan.Zero);
+                }
+                case "fill_secret":
+                {
+                    var ctxId = request.GetArgument<string>("contextId") ?? "default";
+                    var refId = request.GetArgument<string>("refId") ?? string.Empty;
+                    var epoch = request.GetArgument<int>("epoch", 0);
+                    var vaultKeyId = request.GetArgument<string>("vaultKeyId") ?? string.Empty;
+                    await _browserWorker.FillSecretRefAsync(ctxId, refId, epoch, vaultKeyId, cancellationToken).ConfigureAwait(false);
+                    return SparkToolExecutionResponse.Ok(Metadata.Id, new
+                    {
+                        contextId = ctxId,
+                        refId,
+                        redacted = true
+                    }, Metadata.RiskLevel, TimeSpan.Zero);
+                }
                 default:
                     snap = await _browserWorker.CaptureLiveSnapshotAsync(cancellationToken).ConfigureAwait(false);
                     break;
@@ -356,11 +431,14 @@ public class SparkBrowserInteractTool : ISparkTool
             var preview = (_browserWorker as OpenClaw.Shared.Browser.PlaywrightBrowserWorker)?.LastTextPreview;
             return SparkToolExecutionResponse.Ok(Metadata.Id, new
             {
+                contextId = snap.ActiveContextId,
+                epoch = snap.DomSnapshotEpoch,
                 url = snap.ActiveUrl,
                 title = snap.PageTitle,
                 state = snap.State.ToString(),
                 actionDescription = snap.CurrentActionDescription,
                 hasScreenshot = !string.IsNullOrEmpty(snap.LatestScreenshotBase64),
+                axTree = snap.CompactMarkdownTree,
                 textPreview = preview
             }, Metadata.RiskLevel, TimeSpan.Zero);
         }

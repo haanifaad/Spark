@@ -1,14 +1,23 @@
+using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 using OpenClaw.Shared.Memory;
 using OpenClaw.Shared.Security.Approvals;
 using OpenClaw.Shared.Security.Sentinel;
 using OpenClaw.Shared.Tools;
+using OpenClaw.Shared.Verification;
 using OpenClaw.Shared.Watchdog;
 
 namespace OpenClaw.Shared.Orchestration;
 
 /// <summary>
-/// Production implementation of the central SPARK Autonomous Agent Orchestrator.
+/// Production DAG-capable Autonomous Agent Orchestrator with SQLite step checkpointing,
+/// `crossed()` cycle deadlock guard, MagenticOne progress ledger checks,
+/// idempotent ExternalEffect state transitions, and result verification.
 /// </summary>
 public sealed class SparkAgentOrchestrator : IAgentOrchestrator
 {
@@ -19,6 +28,7 @@ public sealed class SparkAgentOrchestrator : IAgentOrchestrator
     private readonly ISentinelReviewer? _sentinel;
     private readonly ISparkMemoryStore? _memoryStore;
     private readonly TurnWatchdogMonitor? _watchdog;
+    private readonly IResultVerifier? _resultVerifier;
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _runningTasks = new();
     private readonly ConcurrentDictionary<string, Task<SparkTask>> _activeExecutionTasks = new();
 
@@ -29,7 +39,8 @@ public sealed class SparkAgentOrchestrator : IAgentOrchestrator
         ISparkApprovalManager approvalManager,
         ISentinelReviewer? sentinel = null,
         ISparkMemoryStore? memoryStore = null,
-        TurnWatchdogMonitor? watchdog = null)
+        TurnWatchdogMonitor? watchdog = null,
+        IResultVerifier? resultVerifier = null)
     {
         _stateManager = stateManager ?? throw new ArgumentNullException(nameof(stateManager));
         _planner = planner ?? throw new ArgumentNullException(nameof(planner));
@@ -38,26 +49,25 @@ public sealed class SparkAgentOrchestrator : IAgentOrchestrator
         _sentinel = sentinel;
         _memoryStore = memoryStore;
         _watchdog = watchdog;
+        _resultVerifier = resultVerifier;
     }
 
-    public async Task<SparkTask> SubmitTaskAsync(string instruction, string? title = null, SparkTaskPriority priority = SparkTaskPriority.Normal, string userId = "default", CancellationToken ct = default)
+    public async Task<SparkTask> SubmitTaskAsync(
+        string instruction,
+        string? title = null,
+        SparkTaskPriority priority = SparkTaskPriority.Normal,
+        string userId = "default",
+        CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(instruction);
 
-        // 1. Create task in Received state
         var task = await _stateManager.CreateTaskAsync(instruction, title, priority, userId, ct).ConfigureAwait(false);
+        task = await _stateManager.UpdateTaskStateAsync(task.TaskId, SparkTaskState.Interpreting, "Analyzing user intent", userId, ct).ConfigureAwait(false);
+        task = await _stateManager.UpdateTaskStateAsync(task.TaskId, SparkTaskState.Planning, "Formulating DAG execution plan", userId, ct).ConfigureAwait(false);
 
-        // 2. Transition Received -> Interpreting
-        task = await _stateManager.UpdateTaskStateAsync(task.TaskId, SparkTaskState.Interpreting, "Analyzing user intent and objectives", userId, ct).ConfigureAwait(false);
-
-        // 3. Transition Interpreting -> Planning
-        task = await _stateManager.UpdateTaskStateAsync(task.TaskId, SparkTaskState.Planning, "Formulating task execution plan", userId, ct).ConfigureAwait(false);
-
-        // 4. Formulate validated plan
         var plan = await _planner.CreatePlanAsync(task, _memoryStore, ct).ConfigureAwait(false);
         await _stateManager.SaveTaskAsync(task, ct).ConfigureAwait(false);
 
-        // 5. Sentinel Independent Security Review
         if (_sentinel != null)
         {
             var firstStep = plan.PlannedSteps.FirstOrDefault();
@@ -73,8 +83,8 @@ public sealed class SparkAgentOrchestrator : IAgentOrchestrator
             if (sentinelVerdict.Decision == SentinelDecisionKind.Rejected)
             {
                 task.OverallRiskLevel = sentinelVerdict.RiskLevel;
-                task = await _stateManager.UpdateTaskStateAsync(task.TaskId, SparkTaskState.Failed, $"Rejected by Sentinel independent security review: {string.Join("; ", sentinelVerdict.Reasons)}", userId, ct).ConfigureAwait(false);
-                return task;
+                return await _stateManager.UpdateTaskStateAsync(task.TaskId, SparkTaskState.Failed,
+                    $"Rejected by Sentinel security review: {string.Join("; ", sentinelVerdict.Reasons)}", userId, ct).ConfigureAwait(false);
             }
 
             if (sentinelVerdict.Decision == SentinelDecisionKind.RequiresUserApproval)
@@ -83,15 +93,13 @@ public sealed class SparkAgentOrchestrator : IAgentOrchestrator
             }
         }
 
-        // 6. Determine next state: WaitingForApproval if any step requires approval, otherwise Ready
         var nextState = plan.HasApprovalGatedSteps ? SparkTaskState.WaitingForApproval : SparkTaskState.Ready;
-        var reason = plan.HasApprovalGatedSteps 
-            ? "Task plan formulated; human approval required for high-risk operations." 
-            : "Task plan formulated and verified; ready for execution.";
+        var reason = plan.HasApprovalGatedSteps
+            ? "Task plan formulated; human approval required for high-risk operations."
+            : "Task DAG plan formulated; ready for execution.";
 
         task = await _stateManager.UpdateTaskStateAsync(task.TaskId, nextState, reason, userId, ct).ConfigureAwait(false);
 
-        // 7. If Ready, begin execution automatically in background
         if (nextState == SparkTaskState.Ready)
         {
             _ = ExecuteTaskAsync(task.TaskId, userId, CancellationToken.None);
@@ -141,78 +149,155 @@ public sealed class SparkAgentOrchestrator : IAgentOrchestrator
         }
     }
 
+    /// <summary>
+    /// OpenMausBot `crossed()` DAG cycle detector: validates no dependency cycle exists among steps.
+    /// </summary>
+    public static bool HasDependencyCycle(IReadOnlyList<SparkTaskStep> steps)
+    {
+        var byId = steps.ToDictionary(s => s.StepId, StringComparer.OrdinalIgnoreCase);
+        var state = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase); // 0=unvisited, 1=visiting, 2=done
+
+        bool Dfs(string id)
+        {
+            state.TryGetValue(id, out int st);
+            if (st == 1) return true; // Cycle!
+            if (st == 2) return false;
+            state[id] = 1;
+
+            if (byId.TryGetValue(id, out var step))
+            {
+                foreach (var depId in step.DependsOnStepIds)
+                {
+                    if (byId.ContainsKey(depId) && Dfs(depId))
+                        return true;
+                }
+            }
+            state[id] = 2;
+            return false;
+        }
+
+        foreach (var step in steps)
+        {
+            if (Dfs(step.StepId)) return true;
+        }
+        return false;
+    }
+
     private async Task<SparkTask> ExecuteTaskCoreAsync(string taskId, string userId, CancellationToken ct)
     {
         var task = await _stateManager.GetTaskAsync(taskId, userId, ct).ConfigureAwait(false)
                    ?? throw new KeyNotFoundException($"Task '{taskId}' was not found.");
 
         if (task.Status == SparkTaskState.Completed)
-        {
             return task;
-        }
 
-        if (task.Status is not (SparkTaskState.Ready or SparkTaskState.WaitingForApproval or SparkTaskState.Paused or SparkTaskState.Executing))
+        if (task.Status is not (SparkTaskState.Ready
+            or SparkTaskState.WaitingForApproval
+            or SparkTaskState.PausedAwaitingApproval
+            or SparkTaskState.Paused
+            or SparkTaskState.Executing
+            or SparkTaskState.InterruptedRequiresReview
+            or SparkTaskState.RequiresUserIntervention))
         {
             throw new InvalidOperationException($"Cannot execute task in state '{task.Status}'.");
         }
 
-        // Setup linked cancellation token for task execution
+        if (HasDependencyCycle(task.Steps))
+        {
+            return await _stateManager.UpdateTaskStateAsync(
+                taskId, SparkTaskState.Failed,
+                "DAG execution halted by crossed() cycle detector: circular step dependency detected.",
+                userId, ct).ConfigureAwait(false);
+        }
+
+        var sqliteMgr = _stateManager as SparkTaskStateManager;
+        var ownerToken = $"owner_{Guid.NewGuid():N}";
+        var turnId = $"exec_{taskId}_{Guid.NewGuid().ToString("N")[..6]}";
+        if (sqliteMgr != null)
+        {
+            var acquired = await sqliteMgr.AcquireTurnLockAsync(taskId, turnId, ownerToken, "preparing", ct).ConfigureAwait(false);
+            if (!acquired)
+                throw new InvalidOperationException($"Another active worker holds the running turn lock for task '{taskId}'.");
+        }
+
         var cts = new CancellationTokenSource();
         _runningTasks[taskId] = cts;
         var combinedCt = CancellationTokenSource.CreateLinkedTokenSource(cts.Token, ct).Token;
+        string finalTurnStatus = "Completed";
 
         try
         {
-            task = await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Executing, "Executing steps", userId, combinedCt).ConfigureAwait(false);
+            task = await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Executing, "Executing DAG steps", userId, combinedCt).ConfigureAwait(false);
 
-            // Execute each step in sequence
-            for (var i = 0; i < task.Steps.Count; i++)
+            // Fail-closed check: never auto-replay an interrupted mutating step without explicit approval/reset
+            var haltedMutating = task.Steps.FirstOrDefault(s => s.Status == SparkStepState.InterruptedRequiresReview);
+            if (haltedMutating != null)
+            {
+                finalTurnStatus = "Paused";
+                return await _stateManager.UpdateTaskStateAsync(
+                    taskId, SparkTaskState.InterruptedRequiresReview,
+                    $"Step {haltedMutating.Index} ('{haltedMutating.Description}') was interrupted during mutation and requires human review.",
+                    userId, combinedCt).ConfigureAwait(false);
+            }
+
+            // Topological DAG scheduler loop
+            int stallCounter = 0;
+            while (task.Steps.Any(s => s.Status is not SparkStepState.Completed and not SparkStepState.Skipped))
             {
                 combinedCt.ThrowIfCancellationRequested();
 
-                var step = task.Steps[i];
+                var completedIds = new HashSet<string>(
+                    task.Steps.Where(s => s.Status == SparkStepState.Completed).Select(s => s.StepId),
+                    StringComparer.OrdinalIgnoreCase);
 
-                // If step is already completed, skip
-                if (step.Status == SparkStepState.Completed)
-                    continue;
+                var runnableSteps = task.Steps
+                    .Where(s => s.Status is SparkStepState.Pending or SparkStepState.Ready or SparkStepState.WaitingForApproval)
+                    .Where(s => s.DependsOnStepIds.All(dep => completedIds.Contains(dep)))
+                    .OrderBy(s => s.Index)
+                    .ToList();
 
-                // Check for User Takeover
-                if (task.IsUserTakeoverActive)
+                if (runnableSteps.Count == 0)
                 {
-                    task = await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Paused, "Automated execution paused due to active user takeover.", userId, combinedCt).ConfigureAwait(false);
-                    return task;
+                    var blockedFailed = task.Steps.FirstOrDefault(s => s.Status == SparkStepState.Failed);
+                    var reason = blockedFailed != null
+                        ? $"DAG blocked by failed step {blockedFailed.Index}: {blockedFailed.ErrorInfo}"
+                        : "DAG deadlock: no remaining pending steps have satisfied dependencies.";
+                    finalTurnStatus = "Failed";
+                    return await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Failed, reason, userId, combinedCt).ConfigureAwait(false);
                 }
 
-                // Independent Sentinel step review before execution
+                var step = runnableSteps[0];
+
+                if (task.IsUserTakeoverActive)
+                {
+                    finalTurnStatus = "Paused";
+                    return await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Paused, "Automated execution paused due to active user takeover.", userId, combinedCt).ConfigureAwait(false);
+                }
+
                 if (_sentinel != null)
                 {
-                    var sentinelStepReq = new SentinelEvaluationRequest
+                    var sentinelVerdict = await _sentinel.ReviewOperationAsync(new SentinelEvaluationRequest
                     {
                         TaskId = taskId,
                         StepId = step.StepId,
                         ProposedToolName = step.ToolName,
                         OperationArguments = step.InputArguments,
                         TaskOriginalInstruction = task.UserInstruction
-                    };
+                    }, combinedCt).ConfigureAwait(false);
 
-                    var sentinelVerdict = await _sentinel.ReviewOperationAsync(sentinelStepReq, combinedCt).ConfigureAwait(false);
                     if (sentinelVerdict.Decision == SentinelDecisionKind.Rejected)
                     {
                         step.Status = SparkStepState.Failed;
-                        step.ErrorInfo = $"Blocked by Sentinel independent safety review: {string.Join("; ", sentinelVerdict.Reasons)}";
+                        step.ErrorInfo = $"Blocked by Sentinel safety review: {string.Join("; ", sentinelVerdict.Reasons)}";
                         await _stateManager.UpdateTaskStepAsync(taskId, step, userId, combinedCt).ConfigureAwait(false);
-
-                        task = await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Failed, step.ErrorInfo, userId, combinedCt).ConfigureAwait(false);
-                        return task;
+                        finalTurnStatus = "Failed";
+                        return await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Failed, step.ErrorInfo, userId, combinedCt).ConfigureAwait(false);
                     }
 
                     if (sentinelVerdict.Decision == SentinelDecisionKind.RequiresUserApproval)
-                    {
                         step.RequiresApproval = true;
-                    }
                 }
 
-                // If step requires approval and has not been approved
                 if (step.RequiresApproval && string.IsNullOrEmpty(step.ApprovalId))
                 {
                     var details = step.InputArguments.ToDictionary(k => k.Key, v => v.Value?.ToString() ?? string.Empty);
@@ -227,15 +312,40 @@ public sealed class SparkAgentOrchestrator : IAgentOrchestrator
                     step.Status = SparkStepState.WaitingForApproval;
                     await _stateManager.UpdateTaskStepAsync(taskId, step, userId, combinedCt).ConfigureAwait(false);
 
-                    task = await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.WaitingForApproval, $"Approval required for step {step.Index}: {step.Description}", userId, combinedCt).ConfigureAwait(false);
-                    return task;
+                    if (sqliteMgr != null && step.IsMutating)
+                    {
+                        await sqliteMgr.UpsertExternalEffectAsync(new ExternalEffectRecord(
+                            $"{taskId}:{step.StepId}", taskId, step.StepId, ExternalEffectState.Intended,
+                            JsonSerializer.Serialize(step.InputArguments)), combinedCt).ConfigureAwait(false);
+                    }
+
+                    finalTurnStatus = "Paused";
+                    return await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.WaitingForApproval,
+                        $"Approval required for step {step.Index}: {step.Description}", userId, combinedCt).ConfigureAwait(false);
                 }
 
-                // Execute the tool
-                var turnId = $"turn_{taskId}_{step.StepId}";
+                // Record idempotent ExternalEffect if mutating
+                var effectKey = $"{taskId}:{step.StepId}";
+                if (sqliteMgr != null && step.IsMutating)
+                {
+                    var existingEff = await sqliteMgr.GetExternalEffectAsync(effectKey, combinedCt).ConfigureAwait(false);
+                    if (existingEff?.State == ExternalEffectState.Completed)
+                    {
+                        step.Status = SparkStepState.Completed;
+                        step.OutputResult = existingEff.ResultJson ?? "Idempotent replay skipped (effect already completed).";
+                        await _stateManager.UpdateTaskStepAsync(taskId, step, userId, combinedCt).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    await sqliteMgr.UpsertExternalEffectAsync(new ExternalEffectRecord(
+                        effectKey, taskId, step.StepId, ExternalEffectState.Executing,
+                        JsonSerializer.Serialize(step.InputArguments)), combinedCt).ConfigureAwait(false);
+                }
+
+                var stepTurnId = $"turn_{taskId}_{step.StepId}";
                 _watchdog?.RegisterTurn(new TurnWatchdogMonitor.WatchedTurn
                 {
-                    TurnId = turnId,
+                    TurnId = stepTurnId,
                     SessionId = taskId,
                     ToolName = step.ToolName,
                     StartedAt = DateTimeOffset.UtcNow
@@ -253,7 +363,7 @@ public sealed class SparkAgentOrchestrator : IAgentOrchestrator
                         ? new HashSet<string>(tool.Metadata.RequiredPermissions, StringComparer.OrdinalIgnoreCase)
                         : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-                    var toolRequest = new SparkToolExecutionRequest
+                    toolResponse = await _toolRegistry.ExecuteToolAsync(new SparkToolExecutionRequest
                     {
                         ToolId = step.ToolName,
                         Arguments = step.InputArguments,
@@ -262,13 +372,11 @@ public sealed class SparkAgentOrchestrator : IAgentOrchestrator
                         SessionId = taskId,
                         IsApproved = !string.IsNullOrEmpty(step.ApprovalId),
                         ApprovalId = step.ApprovalId
-                    };
-
-                    toolResponse = await _toolRegistry.ExecuteToolAsync(toolRequest, combinedCt).ConfigureAwait(false);
+                    }, combinedCt).ConfigureAwait(false);
                 }
                 finally
                 {
-                    _watchdog?.EndTurn(turnId);
+                    _watchdog?.EndTurn(stepTurnId);
                 }
 
                 step.CompletedAt = DateTimeOffset.UtcNow;
@@ -277,66 +385,98 @@ public sealed class SparkAgentOrchestrator : IAgentOrchestrator
                     step.Status = SparkStepState.Completed;
                     step.OutputResult = toolResponse.Result?.ToString();
                     step.VerificationPassed = true;
-                    step.VerificationDetails = "Tool executed successfully with valid response.";
+                    step.VerificationDetails = "Tool executed cleanly.";
+                    stallCounter = 0;
+
+                    if (sqliteMgr != null && step.IsMutating)
+                    {
+                        await sqliteMgr.UpsertExternalEffectAsync(new ExternalEffectRecord(
+                            effectKey, taskId, step.StepId, ExternalEffectState.Completed,
+                            ResultJson: step.OutputResult), combinedCt).ConfigureAwait(false);
+                    }
                 }
                 else
                 {
+                    step.RetryCount++;
+                    stallCounter++;
+                    if (sqliteMgr != null && step.IsMutating)
+                    {
+                        await sqliteMgr.UpsertExternalEffectAsync(new ExternalEffectRecord(
+                            effectKey, taskId, step.StepId, ExternalEffectState.Uncertain,
+                            ResultJson: toolResponse.Error), combinedCt).ConfigureAwait(false);
+                    }
+
+                    // Non-mutating reads can retry up to MaxRetries; mutating/stalled steps fail closed for review
+                    if (!step.IsMutating && step.RetryCount < step.MaxRetries && stallCounter < 3)
+                    {
+                        step.Status = SparkStepState.Ready;
+                        step.ErrorInfo = toolResponse.Error;
+                        await _stateManager.UpdateTaskStepAsync(taskId, step, userId, combinedCt).ConfigureAwait(false);
+                        continue;
+                    }
+
                     step.Status = SparkStepState.Failed;
                     step.ErrorInfo = toolResponse.Error;
                     step.VerificationPassed = false;
                     step.VerificationDetails = $"Execution failed: {toolResponse.Error}";
-
                     await _stateManager.UpdateTaskStepAsync(taskId, step, userId, combinedCt).ConfigureAwait(false);
-                    task = await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Failed, $"Step {step.Index} failed: {toolResponse.Error}", userId, combinedCt).ConfigureAwait(false);
-                    return task;
+                    finalTurnStatus = "Failed";
+                    return await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Failed, $"Step {step.Index} failed: {toolResponse.Error}", userId, combinedCt).ConfigureAwait(false);
                 }
 
                 await _stateManager.UpdateTaskStepAsync(taskId, step, userId, combinedCt).ConfigureAwait(false);
             }
 
-            // Transition Executing -> Reviewing
-            task = await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Reviewing, "Reviewing execution outputs and constraints", userId, combinedCt).ConfigureAwait(false);
+            task = await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Reviewing, "Reviewing DAG execution outputs", userId, combinedCt).ConfigureAwait(false);
+            task = await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Verifying, "Verifying real-world artifacts", userId, combinedCt).ConfigureAwait(false);
 
-            // Transition Reviewing -> Verifying
-            task = await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Verifying, "Verifying real-world execution results", userId, combinedCt).ConfigureAwait(false);
-
-            // Verify all steps completed successfully
-            var allSucceeded = task.Steps.All(s => s.Status == SparkStepState.Completed);
-            if (allSucceeded)
+            if (_resultVerifier != null)
             {
-                var summary = $"Successfully completed all {task.Steps.Count} steps.";
-                task = await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Completed, summary, userId, combinedCt).ConfigureAwait(false);
-            }
-            else
-            {
-                task = await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Failed, "Not all steps succeeded verification.", userId, combinedCt).ConfigureAwait(false);
+                foreach (var artPath in task.Steps.SelectMany(s => s.ArtifactIds).Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    if (File.Exists(artPath))
+                    {
+                        var report = await _resultVerifier.VerifyFileCreationAsync(artPath, combinedCt).ConfigureAwait(false);
+                        if (!report.IsVerifiedSuccessful)
+                        {
+                            finalTurnStatus = "Failed";
+                            return await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Failed,
+                                $"Artifact verification failed for '{artPath}': {string.Join("; ", report.VerificationNotes)}", userId, combinedCt).ConfigureAwait(false);
+                        }
+                    }
+                }
             }
 
-            return task;
+            if (task.Steps.All(s => s.Status is SparkStepState.Completed or SparkStepState.Skipped))
+            {
+                return await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Completed,
+                    $"Completed DAG workflow ({task.Steps.Count} step(s)).", userId, combinedCt).ConfigureAwait(false);
+            }
+
+            finalTurnStatus = "Failed";
+            return await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Failed, "Not all DAG steps succeeded.", userId, combinedCt).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
-            task = await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Paused, "Execution paused or cancelled.", userId, CancellationToken.None).ConfigureAwait(false);
-            return task;
+            finalTurnStatus = "Paused";
+            return await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Paused, "Execution paused or cancelled.", userId, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            task = await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Failed, $"Unexpected error during execution: {ex.Message}", userId, CancellationToken.None).ConfigureAwait(false);
-            return task;
+            finalTurnStatus = "Failed";
+            return await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Failed, $"Unexpected error: {ex.Message}", userId, CancellationToken.None).ConfigureAwait(false);
         }
         finally
         {
+            if (sqliteMgr != null)
+                await sqliteMgr.UpdateTurnPhaseAndReleaseAsync(turnId, ownerToken, "sent", finalTurnStatus, CancellationToken.None).ConfigureAwait(false);
             _runningTasks.TryRemove(taskId, out _);
         }
     }
 
     public async Task<SparkTask> PauseTaskAsync(string taskId, string userId = "default", CancellationToken ct = default)
     {
-        if (_runningTasks.TryRemove(taskId, out var cts))
-        {
-            cts.Cancel();
-        }
-
+        if (_runningTasks.TryRemove(taskId, out var cts)) cts.Cancel();
         return await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Paused, "Task paused by user", userId, ct).ConfigureAwait(false);
     }
 
@@ -345,50 +485,41 @@ public sealed class SparkAgentOrchestrator : IAgentOrchestrator
         var task = await _stateManager.GetTaskAsync(taskId, userId, ct).ConfigureAwait(false)
                    ?? throw new KeyNotFoundException($"Task '{taskId}' was not found.");
 
-        if (task.Status != SparkTaskState.Paused)
-        {
+        if (task.Status is not (SparkTaskState.Paused or SparkTaskState.InterruptedRequiresReview or SparkTaskState.RequiresUserIntervention))
             throw new InvalidOperationException($"Cannot resume task in state '{task.Status}'.");
+
+        // On operator resume of an interrupted task, clear InterruptedRequiresReview on non-completed steps only when explicitly resumed
+        foreach (var step in task.Steps)
+        {
+            if (step.Status == SparkStepState.InterruptedRequiresReview)
+            {
+                step.Status = SparkStepState.Ready;
+                await _stateManager.UpdateTaskStepAsync(taskId, step, userId, ct).ConfigureAwait(false);
+            }
         }
 
-        task = await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Ready, "Resumed by user", userId, ct).ConfigureAwait(false);
+        task = await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Ready, "Resumed by operator", userId, ct).ConfigureAwait(false);
         _ = ExecuteTaskAsync(taskId, userId, CancellationToken.None);
         return task;
     }
 
     public async Task<SparkTask> CancelTaskAsync(string taskId, string reason = "User cancelled", string userId = "default", CancellationToken ct = default)
     {
-        if (_runningTasks.TryRemove(taskId, out var cts))
-        {
-            cts.Cancel();
-        }
-
+        if (_runningTasks.TryRemove(taskId, out var cts)) cts.Cancel();
         return await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Cancelled, reason, userId, ct).ConfigureAwait(false);
     }
 
     public async Task<SparkTask> ModifyTaskAsync(string taskId, string newInstruction, string reason = "User edit", string userId = "default", CancellationToken ct = default)
     {
-        // 1. Pause active execution if running
-        if (_runningTasks.TryRemove(taskId, out var cts))
-        {
-            cts.Cancel();
-        }
-
-        // 2. Modify instruction in state manager (transitions active task to Planning)
+        if (_runningTasks.TryRemove(taskId, out var cts)) cts.Cancel();
         var task = await _stateManager.ModifyTaskInstructionAsync(taskId, newInstruction, reason, userId, ct).ConfigureAwait(false);
-
-        // 3. Replan remaining steps
         var replan = await _planner.ReplanAsync(task, reason, _memoryStore, ct).ConfigureAwait(false);
         await _stateManager.SaveTaskAsync(task, ct).ConfigureAwait(false);
 
-        // 4. Update status based on approval requirements
         var nextState = replan.HasApprovalGatedSteps ? SparkTaskState.WaitingForApproval : SparkTaskState.Ready;
-        task = await _stateManager.UpdateTaskStateAsync(taskId, nextState, "Task replanned following user instruction modification.", userId, ct).ConfigureAwait(false);
-
+        task = await _stateManager.UpdateTaskStateAsync(taskId, nextState, "Task replanned.", userId, ct).ConfigureAwait(false);
         if (nextState == SparkTaskState.Ready)
-        {
             _ = ExecuteTaskAsync(taskId, userId, CancellationToken.None);
-        }
-
         return task;
     }
 
@@ -398,13 +529,9 @@ public sealed class SparkAgentOrchestrator : IAgentOrchestrator
                    ?? throw new KeyNotFoundException($"Task '{taskId}' was not found.");
 
         task.IsUserTakeoverActive = isTakeoverActive;
-
         if (isTakeoverActive)
         {
-            if (_runningTasks.TryRemove(taskId, out var cts))
-            {
-                cts.Cancel();
-            }
+            if (_runningTasks.TryRemove(taskId, out var cts)) cts.Cancel();
             task.Status = SparkTaskState.Paused;
             task.Metadata["UserTakeoverActive"] = "True";
             task.Metadata["UserTakeoverStartedAt"] = DateTimeOffset.UtcNow.ToString("O");
@@ -417,11 +544,8 @@ public sealed class SparkAgentOrchestrator : IAgentOrchestrator
         }
 
         await _stateManager.SaveTaskAsync(task, ct).ConfigureAwait(false);
-
         if (!isTakeoverActive)
-        {
             _ = ExecuteTaskAsync(taskId, userId, CancellationToken.None);
-        }
 
         return task;
     }
@@ -437,20 +561,22 @@ public sealed class SparkAgentOrchestrator : IAgentOrchestrator
                    ?? throw new KeyNotFoundException($"Step '{stepId}' was not found in task '{taskId}'.");
 
         if (string.IsNullOrEmpty(step.ApprovalId))
-        {
             throw new InvalidOperationException("Step does not have a pending approval request.");
-        }
 
-        // Verify with human approval manager (enforces human identity & parameter binding signature)
-        var approvalResult = await _approvalManager.ApproveAsync(step.ApprovalId, approverIdentity, expectedBindingSignature, cancellationToken: ct).ConfigureAwait(false);
+        _ = await _approvalManager.ApproveAsync(step.ApprovalId, approverIdentity, expectedBindingSignature, cancellationToken: ct).ConfigureAwait(false);
 
         step.Status = SparkStepState.Ready;
         await _stateManager.UpdateTaskStepAsync(taskId, step, userId, ct).ConfigureAwait(false);
 
-        // If no more steps are waiting for approval, transition task back to Ready and resume execution
+        if (_stateManager is SparkTaskStateManager sqliteMgr && step.IsMutating)
+        {
+            await sqliteMgr.UpsertExternalEffectAsync(new ExternalEffectRecord(
+                $"{taskId}:{step.StepId}", taskId, step.StepId, ExternalEffectState.Approved), ct).ConfigureAwait(false);
+        }
+
         if (task.Steps.All(s => s.Status != SparkStepState.WaitingForApproval))
         {
-            task = await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Ready, "Step approved; resuming task execution.", userId, ct).ConfigureAwait(false);
+            task = await _stateManager.UpdateTaskStateAsync(taskId, SparkTaskState.Ready, "Step approved; resuming DAG execution.", userId, ct).ConfigureAwait(false);
             _ = ExecuteTaskAsync(taskId, userId, CancellationToken.None);
         }
 

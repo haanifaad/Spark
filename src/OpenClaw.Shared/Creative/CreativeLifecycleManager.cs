@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using OpenClaw.Shared.Tools.Mcp;
 
 namespace OpenClaw.Shared.Creative;
 
@@ -34,7 +35,14 @@ public sealed class CreativeLifecycleManager
     public static CreativeLifecycleManager Instance => s_instance.Value;
 
     private readonly ConcurrentDictionary<string, Process> _runningProcesses = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, WindowsJobObject> _processJobs = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, string> _activeProjectStates = new(StringComparer.OrdinalIgnoreCase);
+    private readonly CreativeToolchainManager _toolchain;
+
+    public CreativeLifecycleManager(CreativeToolchainManager? toolchain = null)
+    {
+        _toolchain = toolchain ?? new CreativeToolchainManager();
+    }
 
     public event Action<string, int>? ProcessStarted;
     public event Action<string, int, int>? ProcessExited;
@@ -106,6 +114,11 @@ public sealed class CreativeLifecycleManager
             return null;
         }
 
+        var probe = _toolchain.ProbeAppAsync(app.ApplicationId).GetAwaiter().GetResult();
+        var stagedPath = preferCli ? probe.CliExePath : probe.StudioExePath;
+        if (!string.IsNullOrEmpty(stagedPath) && File.Exists(stagedPath))
+            return stagedPath;
+
         var sourceDir = ResolveApplicationSourcePath(applicationId);
         if (string.IsNullOrEmpty(sourceDir))
         {
@@ -132,6 +145,20 @@ public sealed class CreativeLifecycleManager
         }
 
         return null;
+    }
+
+    public async Task<CreativeLaunchResult> LaunchApplicationOrThrowAsync(
+        string applicationId,
+        string? projectPath = null,
+        bool isManualEditing = true,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await LaunchApplicationAsync(applicationId, projectPath, isManualEditing, cancellationToken).ConfigureAwait(false);
+        if (!result.Success)
+        {
+            throw new CreativeToolchainMissingException(applicationId, result.Message ?? $"Toolchain for '{applicationId}' is not installed.");
+        }
+        return result;
     }
 
     /// <summary>
@@ -188,18 +215,21 @@ public sealed class CreativeLifecycleManager
                 var startInfo = new ProcessStartInfo
                 {
                     FileName = exePath,
-                    WorkingDirectory = Directory.Exists(sourcePath) ? sourcePath : AppContext.BaseDirectory,
-                    UseShellExecute = true
+                    WorkingDirectory = Directory.Exists(sourcePath) ? sourcePath : Path.GetDirectoryName(exePath) ?? AppContext.BaseDirectory,
+                    UseShellExecute = false
                 };
 
                 if (!string.IsNullOrEmpty(projectPath))
                 {
-                    startInfo.Arguments = $"\"{projectPath}\"";
+                    startInfo.ArgumentList.Add(projectPath);
                 }
 
                 var process = Process.Start(startInfo);
                 if (process != null)
                 {
+                    var job = new WindowsJobObject();
+                    try { job.AssignProcess(process); } catch { }
+                    _processJobs[applicationId] = job;
                     _runningProcesses[applicationId] = process;
                     app.ActiveProcessId = process.Id;
                     app.RunningProcessName = process.ProcessName;
@@ -210,6 +240,10 @@ public sealed class CreativeLifecycleManager
                         var exitCode = -1;
                         try { exitCode = process.ExitCode; } catch { }
                         _runningProcesses.TryRemove(applicationId, out _);
+                        if (_processJobs.TryRemove(applicationId, out var doneJob))
+                        {
+                            try { doneJob.Dispose(); } catch { }
+                        }
                         app.ActiveProcessId = null;
                         app.RunningProcessName = null;
                         ProcessExited?.Invoke(applicationId, process.Id, exitCode);
@@ -227,24 +261,23 @@ public sealed class CreativeLifecycleManager
                         WorkingDirectory = startInfo.WorkingDirectory,
                         IsManualEditingMode = isManualEditing,
                         IsIntegratedWorkspace = false,
-                        Message = $"Launched {app.DisplayName} native window successfully{(isManualEditing ? " in Manual Editing mode" : "")}."
+                        Message = $"Launched {app.DisplayName} native window successfully (PID: {process.Id})."
                     };
                 }
             }
 
-            // If no compiled standalone ArtCraft binary is present, activate SPARK's integrated workspace
-            // for the application, enabling direct interactive editing inside SPARK without external dependencies or fake popups.
+            // Fail honestly when compiled binary is missing rather than faking Success = true
             return new CreativeLaunchResult
             {
-                Success = true,
+                Success = false,
                 ApplicationId = applicationId,
                 DisplayName = app.DisplayName,
                 ProcessId = null,
                 ExecutablePath = null,
                 WorkingDirectory = Directory.Exists(sourcePath) ? sourcePath : AppContext.BaseDirectory,
                 IsManualEditingMode = isManualEditing,
-                IsIntegratedWorkspace = true,
-                Message = $"Activated integrated native workspace for {app.DisplayName} in SPARK{(isManualEditing ? " (Manual Editing Mode)" : "")}."
+                IsIntegratedWorkspace = false,
+                Message = $"{app.DisplayName} native studio binary ({app.BinaryExecutableName}) is not installed. Stage via Stage-ArtCraftToolchain.ps1 or edit layers directly in the SPARK canvas."
             };
         }
         catch (Exception ex)
@@ -264,6 +297,10 @@ public sealed class CreativeLifecycleManager
     /// </summary>
     public bool TerminateApplication(string applicationId)
     {
+        if (_processJobs.TryRemove(applicationId, out var job))
+        {
+            try { job.Dispose(); } catch { }
+        }
         if (_runningProcesses.TryRemove(applicationId, out var proc))
         {
             try

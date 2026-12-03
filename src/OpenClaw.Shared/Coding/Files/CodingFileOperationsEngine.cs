@@ -18,7 +18,7 @@ public sealed class CodingFileOperationsEngine
     private readonly string _workspaceRoot;
     private readonly string _backupDirectory;
 
-    public const int MaxReadBytes = 100 * 1024; // 100 KB
+    public const int MaxReadBytes = 50 * 1024; // 50 KB
     public const int MaxReadLines = 2000;
     public const int MaxLineLength = 2000;
 
@@ -39,9 +39,9 @@ public sealed class CodingFileOperationsEngine
 
     /// <summary>
     /// Resolves and asserts that a path is securely contained within the workspace root.
-    /// Prevents path traversal and directory escape attacks.
+    /// Prevents path traversal, NTFS reparse-point escapes, and default access to .git or secret files.
     /// </summary>
-    public string ResolveSecurePath(string relativeOrAbsolutePath)
+    public string ResolveSecurePath(string relativeOrAbsolutePath, bool allowSecretOverride = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(relativeOrAbsolutePath);
 
@@ -67,7 +67,42 @@ public sealed class CodingFileOperationsEngine
                 $"Access denied: Path '{relativeOrAbsolutePath}' traverses forbidden reparse point: {escapeReason}");
         }
 
+        if (!allowSecretOverride && IsProtectedSecretOrGitPath(fullPath))
+        {
+            throw new UnauthorizedAccessException(
+                $"Access denied: '{relativeOrAbsolutePath}' targets a protected .git or secret/credential file (.env, .pfx, *.dpapi.json) without explicit approval override.");
+        }
+
         return fullPath;
+    }
+
+    public static bool IsProtectedSecretOrGitPath(string fullPath)
+    {
+        var normalized = fullPath.Replace('\\', '/');
+        if (normalized.Contains("/.git/", StringComparison.OrdinalIgnoreCase) ||
+            normalized.EndsWith("/.git", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var fileName = Path.GetFileName(fullPath);
+        if (string.IsNullOrEmpty(fileName)) return false;
+
+        if (fileName.Equals(".env", StringComparison.OrdinalIgnoreCase) ||
+            (fileName.StartsWith(".env.", StringComparison.OrdinalIgnoreCase) &&
+             !fileName.Equals(".env.example", StringComparison.OrdinalIgnoreCase) &&
+             !fileName.Equals(".env.template", StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        return fileName.EndsWith(".pfx", StringComparison.OrdinalIgnoreCase) ||
+               fileName.EndsWith(".p12", StringComparison.OrdinalIgnoreCase) ||
+               fileName.EndsWith(".key", StringComparison.OrdinalIgnoreCase) ||
+               fileName.EndsWith(".pem", StringComparison.OrdinalIgnoreCase) ||
+               fileName.EndsWith(".dpapi.json", StringComparison.OrdinalIgnoreCase) ||
+               fileName.Equals("secrets.json", StringComparison.OrdinalIgnoreCase) ||
+               fileName.Equals("credentials.json", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -97,12 +132,14 @@ public sealed class CodingFileOperationsEngine
         int totalLines = lines.Length;
 
         int startLine = Math.Max(1, lineOffset ?? 1);
-        int count = lineCount ?? MaxReadLines;
+        int count = Math.Min(lineCount ?? MaxReadLines, MaxReadLines);
 
         int startIndex = Math.Min(startLine - 1, totalLines);
         int takeCount = Math.Min(count, totalLines - startIndex);
 
         bool isTruncated = (startIndex + takeCount) < totalLines || takeCount < totalLines;
+        int totalBytesRead = 0;
+        int linesEmitted = 0;
 
         var sb = new StringBuilder();
         for (int i = 0; i < takeCount; i++)
@@ -116,12 +153,22 @@ public sealed class CodingFileOperationsEngine
                 line = string.Concat(line.AsSpan(0, MaxLineLength), $"... [line truncated to {MaxLineLength} chars]");
             }
 
-            sb.AppendLine($"{currentLineNum,5} | {line}");
+            var formatted = $"{currentLineNum,5} | {line}\n";
+            int byteCost = Encoding.UTF8.GetByteCount(formatted);
+            if (totalBytesRead + byteCost > MaxReadBytes && linesEmitted > 0)
+            {
+                isTruncated = true;
+                break;
+            }
+
+            sb.Append(formatted);
+            totalBytesRead += byteCost;
+            linesEmitted++;
         }
 
         if (isTruncated)
         {
-            sb.AppendLine($"... [Showing lines {startLine}-{startLine + takeCount - 1} of {totalLines} total lines. Use lineOffset to read further]");
+            sb.AppendLine($"... [Showing lines {startLine}-{startLine + Math.Max(0, linesEmitted - 1)} of {totalLines} total lines ({totalBytesRead:N0}/{MaxReadBytes:N0} bytes). Use lineOffset to read further]");
         }
 
         return (sb.ToString(), false, totalLines, isTruncated);
@@ -180,6 +227,87 @@ public sealed class CodingFileOperationsEngine
     }
 
     /// <summary>
+    /// Deletes a file inside the workspace cleanly while preserving a full backup for 1-click Undo / rollback.
+    /// </summary>
+    public async Task<FileChangeRecord> DeleteFileAsync(
+        string path,
+        bool createBackup = true,
+        CancellationToken ct = default)
+    {
+        var securePath = ResolveSecurePath(path);
+        var relPath = Path.GetRelativePath(_workspaceRoot, securePath);
+
+        if (!File.Exists(securePath))
+            throw new FileNotFoundException($"Cannot delete non-existent file: {path}");
+
+        var oldContent = await File.ReadAllTextAsync(securePath, Encoding.UTF8, ct);
+        var backupPath = createBackup ? await CreateBackupAsync(securePath, oldContent, ct) : null;
+        File.Delete(securePath);
+
+        var diff = CodeEditingEngine.GenerateDiff(relPath, oldContent, string.Empty);
+        return new FileChangeRecord
+        {
+            FilePath = relPath,
+            ChangeType = FileChangeType.Deleted,
+            Status = FileChangeStatus.Applied,
+            OldContent = oldContent,
+            NewContent = null,
+            Diff = diff,
+            BackupPath = backupPath,
+            Timestamp = DateTimeOffset.UtcNow
+        };
+    }
+
+    /// <summary>
+    /// Moves/renames a file (optionally updating content atomically) inside the workspace.
+    /// </summary>
+    public async Task<FileChangeRecord> MoveFileAsync(
+        string sourcePath,
+        string destPath,
+        string? newContent = null,
+        bool createBackup = true,
+        CancellationToken ct = default)
+    {
+        var secureSrc = ResolveSecurePath(sourcePath);
+        var secureDst = ResolveSecurePath(destPath);
+        var relSrc = Path.GetRelativePath(_workspaceRoot, secureSrc);
+        var relDst = Path.GetRelativePath(_workspaceRoot, secureDst);
+
+        if (!File.Exists(secureSrc))
+            throw new FileNotFoundException($"Cannot move non-existent file: {sourcePath}");
+
+        var oldContent = await File.ReadAllTextAsync(secureSrc, Encoding.UTF8, ct);
+        var backupPath = createBackup ? await CreateBackupAsync(secureSrc, oldContent, ct) : null;
+        var finalContent = newContent ?? oldContent;
+
+        var dstDir = Path.GetDirectoryName(secureDst);
+        if (!string.IsNullOrEmpty(dstDir) && !Directory.Exists(dstDir))
+        {
+            Directory.CreateDirectory(dstDir);
+        }
+
+        await File.WriteAllTextAsync(secureDst, finalContent, Encoding.UTF8, ct);
+        if (!string.Equals(secureSrc, secureDst, StringComparison.OrdinalIgnoreCase) && File.Exists(secureSrc))
+        {
+            File.Delete(secureSrc);
+        }
+
+        var diff = CodeEditingEngine.GenerateDiff(relDst, oldContent, finalContent);
+        return new FileChangeRecord
+        {
+            FilePath = relDst,
+            RenamedFromPath = relSrc,
+            ChangeType = FileChangeType.Renamed,
+            Status = FileChangeStatus.Applied,
+            OldContent = oldContent,
+            NewContent = finalContent,
+            Diff = diff,
+            BackupPath = backupPath,
+            Timestamp = DateTimeOffset.UtcNow
+        };
+    }
+
+    /// <summary>
     /// Reverts a file change using its backup or prior content.
     /// </summary>
     public async Task<bool> RevertChangeAsync(FileChangeRecord change, CancellationToken ct = default)
@@ -196,14 +324,38 @@ public sealed class CodingFileOperationsEngine
             return false;
         }
 
+        if (change.ChangeType == FileChangeType.Renamed && !string.IsNullOrWhiteSpace(change.RenamedFromPath))
+        {
+            var originalPath = ResolveSecurePath(change.RenamedFromPath);
+            var origDir = Path.GetDirectoryName(originalPath);
+            if (!string.IsNullOrEmpty(origDir) && !Directory.Exists(origDir))
+                Directory.CreateDirectory(origDir);
+
+            if (change.OldContent != null)
+                await File.WriteAllTextAsync(originalPath, change.OldContent, Encoding.UTF8, ct);
+            else if (change.BackupPath != null && File.Exists(change.BackupPath))
+                File.Copy(change.BackupPath, originalPath, overwrite: true);
+
+            if (!string.Equals(originalPath, securePath, StringComparison.OrdinalIgnoreCase) && File.Exists(securePath))
+                File.Delete(securePath);
+
+            return true;
+        }
+
         if (change.OldContent != null)
         {
+            var dir = Path.GetDirectoryName(securePath);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                Directory.CreateDirectory(dir);
             await File.WriteAllTextAsync(securePath, change.OldContent, Encoding.UTF8, ct);
             return true;
         }
 
         if (change.BackupPath != null && File.Exists(change.BackupPath))
         {
+            var dir = Path.GetDirectoryName(securePath);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                Directory.CreateDirectory(dir);
             File.Copy(change.BackupPath, securePath, overwrite: true);
             return true;
         }

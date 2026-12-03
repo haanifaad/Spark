@@ -5,6 +5,8 @@ using System.IO;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using OpenClaw.Shared.Security;
+using OpenClaw.Shared.Tools.Mcp;
 
 namespace OpenClaw.Shared.Tools.Development;
 
@@ -50,44 +52,46 @@ public static class SparkProcessRunner
 
         try
         {
+            using var job = new WindowsJobObject();
             process.Start();
+            job.AssignProcess(process);
+
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+
+            using var timeoutCts = new CancellationTokenSource(effectiveTimeout);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+
+            try
+            {
+                await process.WaitForExitAsync(linkedCts.Token).ConfigureAwait(false);
+                return (process.ExitCode, stdout.ToString().TrimEnd(), stderr.ToString().TrimEnd());
+            }
+            catch (OperationCanceledException)
+            {
+                try
+                {
+                    if (!process.HasExited)
+                    {
+                        process.Kill(entireProcessTree: true);
+                    }
+                }
+                catch
+                {
+                    // Process may have exited concurrently
+                }
+
+                if (timeoutCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                {
+                    return (-1, stdout.ToString().TrimEnd(), $"Process execution timed out after {effectiveTimeout.TotalSeconds:0.##}s limit.");
+                }
+
+                return (-1, stdout.ToString().TrimEnd(), "Process execution was canceled.");
+            }
         }
         catch (Exception ex)
         {
             return (-1, string.Empty, $"Failed to start process '{fileName}': {ex.Message}");
-        }
-
-        process.BeginOutputReadLine();
-        process.BeginErrorReadLine();
-
-        using var timeoutCts = new CancellationTokenSource(effectiveTimeout);
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
-
-        try
-        {
-            await process.WaitForExitAsync(linkedCts.Token).ConfigureAwait(false);
-            return (process.ExitCode, stdout.ToString().TrimEnd(), stderr.ToString().TrimEnd());
-        }
-        catch (OperationCanceledException)
-        {
-            try
-            {
-                if (!process.HasExited)
-                {
-                    process.Kill(entireProcessTree: true);
-                }
-            }
-            catch
-            {
-                // Process may have exited concurrently
-            }
-
-            if (timeoutCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-            {
-                return (-1, stdout.ToString().TrimEnd(), $"Process execution timed out after {effectiveTimeout.TotalSeconds:0.##}s limit.");
-            }
-
-            return (-1, stdout.ToString().TrimEnd(), "Process execution was canceled.");
         }
     }
 }
@@ -239,6 +243,17 @@ public class SparkRunCommandTool : ISparkTool
         if (string.IsNullOrWhiteSpace(command))
         {
             return SparkToolExecutionResponse.Fail(Metadata.Id, "Command argument is required.", Metadata.RiskLevel, TimeSpan.Zero);
+        }
+
+        var fullCmd = string.IsNullOrWhiteSpace(arguments) ? command : $"{command} {arguments}";
+        var safety = WindowsSafetyFloor.Evaluate(fullCmd);
+        if (!safety.IsAllowed)
+        {
+            return SparkToolExecutionResponse.Fail(
+                Metadata.Id,
+                $"Blocked by WindowsSafetyFloor ({safety.BlockedRule}): {safety.Reason}",
+                Metadata.RiskLevel,
+                TimeSpan.Zero);
         }
 
         var (code, stdout, stderr) = await SparkProcessRunner.RunProcessAsync(

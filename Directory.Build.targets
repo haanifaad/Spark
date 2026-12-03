@@ -74,6 +74,32 @@
       <OpenClawVSVCRuntimeFiles Include="$(OpenClawVCRedistCrtDir)vcruntime140*.dll" />
       <OpenClawVSVCRuntimeFiles Include="$(OpenClawVCRedistCrtDir)msvcp140*.dll" />
     </ItemGroup>
+
+    <!--
+      When no VS CRT component is installed (or specified via OpenClawVsInstallRoot),
+      check the native Windows System32 CRT runtime on x64 hosts. If vcruntime140.dll
+      meets the >= 14.38 floor, copy the matching Microsoft-signed System32 CRT DLLs
+      so app-local deployments never regress to the 14.29 NuGet fallback.
+    -->
+    <Exec Condition="'@(OpenClawVSVCRuntimeFiles)' == '' and '$(OpenClawVsInstallRoot)' == '' and '$(OpenClawVCRuntimeArch)' == 'x64' and '$(PROCESSOR_ARCHITECTURE)' != 'ARM64' and Exists('$(SystemRoot)\System32\vcruntime140.dll') and Exists('$(SystemRoot)\System32\msvcp140.dll')"
+          Command="powershell.exe -NoProfile -NonInteractive -Command &quot;$v = [System.Diagnostics.FileVersionInfo]::GetVersionInfo('$(SystemRoot)\System32\vcruntime140.dll'); Write-Output ($v.FileMajorPart.ToString() + '.' + $v.FileMinorPart.ToString() + '.' + $v.FileBuildPart.ToString())&quot;"
+          ConsoleToMSBuild="true"
+          IgnoreExitCode="true"
+          IgnoreStandardErrorWarningFormat="true"
+          StandardOutputImportance="low"
+          StandardErrorImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_OpenClawSystemCrtVersion" />
+    </Exec>
+    <PropertyGroup Condition="'$(_OpenClawSystemCrtVersion)' != '' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(_OpenClawSystemCrtVersion)', '^[0-9]+(\.[0-9]+){1,3}$'))">
+      <_OpenClawSystemCrtIsSupported>$([MSBuild]::VersionGreaterThanOrEquals('$(_OpenClawSystemCrtVersion)', '$(OpenClawVCRuntimeMinimumVersion)'))</_OpenClawSystemCrtIsSupported>
+    </PropertyGroup>
+    <ItemGroup Condition="'@(OpenClawVSVCRuntimeFiles)' == '' and '$(_OpenClawSystemCrtIsSupported)' == 'true'">
+      <OpenClawVSVCRuntimeFiles Include="$(SystemRoot)\System32\vcruntime140*.dll"
+                                Exclude="$(SystemRoot)\System32\*_clr0400.dll;$(SystemRoot)\System32\*_cor3.dll" />
+      <OpenClawVSVCRuntimeFiles Include="$(SystemRoot)\System32\msvcp140*.dll"
+                                Exclude="$(SystemRoot)\System32\*_clr0400.dll" />
+      <OpenClawVSVCRuntimeFiles Include="$(SystemRoot)\System32\concrt140.dll" Condition="Exists('$(SystemRoot)\System32\concrt140.dll')" />
+    </ItemGroup>
   </Target>
 
 </Project>

@@ -250,7 +250,7 @@ public sealed class SparkToolInvocationProtocolTests : IDisposable
             ToolCall = new SparkToolCallRequest("c1", "agent_general_reasoning", new JsonObject { ["query"] = "stuck loop" })
         });
 
-        registry.RegisterTool(new SparkGeneralReasoningTool());
+        registry.RegisterTool(new SparkGeneralReasoningTool(mockInference));
         var loop = new SparkAgentLoop(mockInference, registry) { MaxSteps = 10 };
 
         var messages = new List<SparkInferenceMessage> { new("user", "Start task") };
@@ -274,7 +274,7 @@ public sealed class SparkToolInvocationProtocolTests : IDisposable
                 : new SparkToolCallRequest($"c_{turn}", "agent_general_reasoning", new JsonObject { ["step"] = "B" });
         });
 
-        registry.RegisterTool(new SparkGeneralReasoningTool());
+        registry.RegisterTool(new SparkGeneralReasoningTool(mockInference));
         var loop = new SparkAgentLoop(mockInference, registry) { MaxSteps = 10 };
 
         var messages = new List<SparkInferenceMessage> { new("user", "Start cyclic task") };

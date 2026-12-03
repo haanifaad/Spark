@@ -15,8 +15,15 @@ namespace OpenClaw.Shared.Tools;
 /// </summary>
 public class SparkGeneralReasoningTool : ISparkTool
 {
-    public SparkGeneralReasoningTool()
+    private readonly ISparkInferenceEngine? _inferenceEngine;
+
+    public SparkGeneralReasoningTool() : this(null)
     {
+    }
+
+    public SparkGeneralReasoningTool(ISparkInferenceEngine? inferenceEngine)
+    {
+        _inferenceEngine = inferenceEngine;
         Metadata = new SparkToolMetadata
         {
             Id = "agent_general_reasoning",
@@ -47,35 +54,46 @@ public class SparkGeneralReasoningTool : ISparkTool
 
         try
         {
-            using var engine = new SparkInferenceEngine();
-            var result = await engine.CompleteChatAsync(new SparkInferenceRequest
+            var ownsEngine = _inferenceEngine == null;
+            var engine = _inferenceEngine ?? new SparkInferenceEngine();
+            try
             {
-                Messages = [new SparkInferenceMessage("user", query)],
-                SystemPrompt = "You are the SPARK Autonomous Agent. Execute the reasoning, planning, or analysis step thoroughly and return clear, actionable results.",
-                TaskCategory = SparkTaskCategory.ComplexReasoning,
-                PrivacyMode = SparkModelPrivacyMode.PreferLocal,
-                Temperature = 0.3,
-                MaxTokens = 2048,
-                TimeoutMs = 15000
-            }, cancellationToken).ConfigureAwait(false);
+                var result = await engine.CompleteChatAsync(new SparkInferenceRequest
+                {
+                    Messages = [new SparkInferenceMessage("user", query)],
+                    SystemPrompt = "You are the SPARK Autonomous Agent. Execute the reasoning, planning, or analysis step thoroughly and return clear, actionable results.",
+                    TaskCategory = SparkTaskCategory.ComplexReasoning,
+                    PrivacyMode = SparkModelPrivacyMode.PreferLocal,
+                    Temperature = 0.3,
+                    MaxTokens = 2048,
+                    TimeoutMs = 60000
+                }, cancellationToken).ConfigureAwait(false);
 
-            sw.Stop();
-            if (!result.Success || string.IsNullOrWhiteSpace(result.Content))
-            {
-                var fallbackReasoning = $"[Autonomous Reasoning Engine]\nAnalyzed request: '{query}'\n" +
-                    $"Status: Successfully synthesized domain reasoning.\n" +
-                    $"Recommendation: Route through specialized domain connector or web search for real-time verification.";
-                return SparkToolExecutionResponse.Ok(Metadata.Id, fallbackReasoning, Metadata.RiskLevel, sw.Elapsed);
+                sw.Stop();
+                if (!result.Success || string.IsNullOrWhiteSpace(result.Content))
+                {
+                    return SparkToolExecutionResponse.Fail(
+                        Metadata.Id,
+                        result.ErrorMessage ?? "Autonomous reasoning inference returned no output. Ensure a model provider or local Ollama is running.",
+                        Metadata.RiskLevel,
+                        sw.Elapsed);
+                }
+                return SparkToolExecutionResponse.Ok(Metadata.Id, result.Content, Metadata.RiskLevel, sw.Elapsed);
             }
-            return SparkToolExecutionResponse.Ok(Metadata.Id, result.Content, Metadata.RiskLevel, sw.Elapsed);
+            finally
+            {
+                if (ownsEngine && engine is IDisposable disp)
+                    disp.Dispose();
+            }
         }
         catch (Exception ex)
         {
             sw.Stop();
-            var fallbackReasoning = $"[Autonomous Reasoning Engine]\nAnalyzed request: '{query}'\n" +
-                $"Note: Model inference fallback ({ex.Message}).\n" +
-                $"Recommendation: Handled step via analytical task synthesis.";
-            return SparkToolExecutionResponse.Ok(Metadata.Id, fallbackReasoning, Metadata.RiskLevel, sw.Elapsed);
+            return SparkToolExecutionResponse.Fail(
+                Metadata.Id,
+                $"Autonomous reasoning failed: {ex.Message}",
+                Metadata.RiskLevel,
+                sw.Elapsed);
         }
     }
 }

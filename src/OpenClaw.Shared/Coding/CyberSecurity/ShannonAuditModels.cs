@@ -29,7 +29,35 @@ public enum AuditSeverity
 }
 
 /// <summary>
-/// Finding confidence levels based on proof-of-concept verification.
+/// Verification provenance for a security finding: never conflates static pattern hits with live exploit proofs.
+/// </summary>
+public enum FindingVerificationStatus
+{
+    StaticHeuristic,
+    Hypothesis,
+    PoCVerified,
+    FalsePositive
+}
+
+/// <summary>
+/// Signed operator authorization record required before any active DAST probe executes.
+/// </summary>
+public sealed record AuthorizationConsentRecord(
+    string AuthorizedTargetOrigin,
+    string OperatorConfirmationSignature,
+    DateTimeOffset ConsentedAtUtc);
+
+/// <summary>
+/// Explicit audit boundary isolating workspace SAST from operator-consented DAST origin testing.
+/// </summary>
+public sealed record SecurityAuditScope(
+    string WorkspaceRoot,
+    string? AuthorizedTargetBaseUrl = null,
+    bool DastAuthorizedByOperator = false,
+    string? OperatorConfirmationSignature = null);
+
+/// <summary>
+/// Finding confidence levels based on verification evidence.
 /// </summary>
 public enum AuditConfidence
 {
@@ -103,7 +131,11 @@ public sealed record SecurityFinding
     public string? HttpEvidence { get; init; }
     public required string Remediation { get; init; }
     public string? CweId { get; init; }
+    public FindingVerificationStatus VerificationStatus { get; init; } = FindingVerificationStatus.StaticHeuristic;
+    public string? VerificationEvidence { get; init; }
     public DateTimeOffset DiscoveredAt { get; init; } = DateTimeOffset.UtcNow;
+
+    public bool IsPoCVerified => VerificationStatus == FindingVerificationStatus.PoCVerified;
 }
 
 /// <summary>
@@ -113,6 +145,9 @@ public sealed record SecurityAuditOptions
 {
     public required string TargetUrl { get; init; }
     public string? TargetRepository { get; init; }
+    public SecurityAuditScope? Scope { get; init; }
+    public AuthorizationConsentRecord? ConsentRecord { get; init; }
+    public bool EnableLiveDast { get; init; }
     public IReadOnlyList<string> AvoidRules { get; init; } = Array.Empty<string>();
     public IReadOnlyList<string> FocusRules { get; init; } = Array.Empty<string>();
     public AuditSeverity MinSeverity { get; init; } = AuditSeverity.Low;
@@ -158,4 +193,6 @@ public sealed record SecurityAuditSession
     public int MediumCount => Findings.Count(f => f.Severity == AuditSeverity.Medium);
     public int LowCount => Findings.Count(f => f.Severity == AuditSeverity.Low);
     public int TotalFindings => Findings.Count;
+    public int PoCVerifiedCount => Findings.Count(f => f.VerificationStatus == FindingVerificationStatus.PoCVerified);
+    public int StaticHeuristicCount => Findings.Count(f => f.VerificationStatus == FindingVerificationStatus.StaticHeuristic);
 }

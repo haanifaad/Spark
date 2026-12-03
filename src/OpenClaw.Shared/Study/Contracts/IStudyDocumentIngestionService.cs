@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using OpenClaw.Shared.Study.Domain;
@@ -48,4 +49,14 @@ public interface IStudyDocumentIngestionService
     /// Retrieves status of an asynchronous processing job.
     /// </summary>
     Task<DocumentProcessingJob?> GetProcessingJobStatusAsync(string jobId, string userId = "default", CancellationToken ct = default);
+
+    /// <summary>
+    /// Retrieves reconstructed preview text and metadata for an ingested source document.
+    /// </summary>
+    Task<string> GetSourcePreviewAsync(string documentId, string userId = "default", CancellationToken ct = default);
+
+    /// <summary>
+    /// Searches user source documents by title, filename, format, or indexed chunk content.
+    /// </summary>
+    Task<IReadOnlyList<StudyDocument>> SearchSourcesAsync(string query, string userId = "default", CancellationToken ct = default);
 }

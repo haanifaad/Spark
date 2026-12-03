@@ -253,9 +253,10 @@ public class SparkToolRegistryTests : IDisposable
         Assert.False(gWorkspace.IsImplemented);
         Assert.Equal(SparkConnectorStatus.Planned, gWorkspace.Status);
 
-        var email = new EmailConnector();
-        Assert.False(email.IsImplemented);
-        Assert.Equal(SparkConnectorStatus.Planned, email.Status);
+        var isolatedVault = new OpenClaw.Shared.Security.SparkCredentialVault(Path.Combine(_testWorkspace, "email_vault"));
+        var email = new EmailConnector(isolatedVault);
+        Assert.True(email.IsImplemented);
+        Assert.Equal(SparkConnectorStatus.RequiresConfiguration, email.Status);
 
         var notesDir = Path.Combine(_testWorkspace, "Notes");
         var notesConnector = new LocalProductivityNotesConnector(notesDir);

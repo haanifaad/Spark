@@ -103,10 +103,44 @@ public sealed record PerceptionElement
     public Rectangle Bounds { get; init; }
     public bool IsEnabled { get; init; } = true;
     public bool IsFocused { get; init; }
+    public bool IsPassword { get; init; }
+    public string AutomationId { get; init; } = string.Empty;
     public string Source { get; init; } = "uia"; // "uia", "vision", "ocr"
 
     public Point Center => new(Bounds.X + Bounds.Width / 2, Bounds.Y + Bounds.Height / 2);
 }
+
+public sealed record UiaElementInfo(
+    string AutomationId,
+    string Name,
+    string ControlType,
+    Rectangle BoundingRectangle,
+    bool IsEnabled = true,
+    bool IsPassword = false);
+
+public sealed record DesktopObserveOptions(
+    int MonitorIndex = 0,
+    int MaxWidth = 1920,
+    bool IncludeUiaTree = true,
+    bool RedactPasswordScreens = true);
+
+public sealed record NormalizedDesktopAction(
+    ComputerUseActionType ActionType,
+    double NormX,
+    double NormY,
+    string? TextContent = null,
+    string? Key = null,
+    string? TargetUiaNameOrId = null);
+
+public sealed record DesktopObservation(
+    byte[] ResizedPng,
+    int CaptureWidth,
+    int CaptureHeight,
+    int VirtualOriginX,
+    int VirtualOriginY,
+    double DpiScaleFactor,
+    IReadOnlyList<UiaElementInfo> InteractiveElements,
+    bool PasswordControlDetected = false);
 
 /// <summary>
 /// Complete multimodal perception snapshot of the user's desktop at a point in time.

@@ -21,7 +21,9 @@ public enum SparkTaskState
     Completed = 10,
     Failed = 11,
     Cancelled = 12,
-    RequiresUserIntervention = 13
+    RequiresUserIntervention = 13,
+    InterruptedRequiresReview = 14,
+    PausedAwaitingApproval = 15
 }
 
 /// <summary>
@@ -36,8 +38,29 @@ public enum SparkStepState
     Completed = 4,
     Failed = 5,
     Skipped = 6,
-    RequiresIntervention = 7
+    RequiresIntervention = 7,
+    InterruptedRequiresReview = 8
 }
+
+/// <summary>
+/// State machine for idempotent external side-effects across crash/restart recovery.
+/// </summary>
+public enum ExternalEffectState
+{
+    Intended = 0,
+    Approved = 1,
+    Executing = 2,
+    Completed = 3,
+    Uncertain = 4
+}
+
+public sealed record ExternalEffectRecord(
+    string EffectKey,
+    string TaskId,
+    string StepId,
+    ExternalEffectState State,
+    string? PayloadJson = null,
+    string? ResultJson = null);
 
 /// <summary>
 /// Scheduling priority for autonomous tasks.
@@ -83,6 +106,10 @@ public sealed class SparkTaskStep
     public bool? VerificationPassed { get; set; }
     public string? VerificationDetails { get; set; }
     public string? ErrorInfo { get; set; }
+    public string[] DependsOnStepIds { get; set; } = Array.Empty<string>();
+    public bool IsMutating { get; set; }
+    public string? CheckpointHash { get; set; }
+    public string[] ArtifactIds { get; set; } = Array.Empty<string>();
     public DateTimeOffset? StartedAt { get; set; }
     public DateTimeOffset? CompletedAt { get; set; }
     public TimeSpan? ExecutionDuration => (CompletedAt.HasValue && StartedAt.HasValue) ? CompletedAt.Value - StartedAt.Value : null;
@@ -119,6 +146,7 @@ public sealed class SparkTask
                             or SparkTaskState.Planning 
                             or SparkTaskState.Interpreting 
                             or SparkTaskState.WaitingForApproval 
+                            or SparkTaskState.PausedAwaitingApproval
                             or SparkTaskState.WaitingForExternalInput 
                             or SparkTaskState.Reviewing 
                             or SparkTaskState.Verifying;

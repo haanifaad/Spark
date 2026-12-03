@@ -39,6 +39,8 @@ public sealed class AudioPipeline : IAsyncDisposable
     private readonly List<float> _resampleBuffer = new();
 
     // VAD + buffering state
+    private VoiceActivityDetector? _sileroVad;
+    private bool _ownsSileroVad;
     private readonly List<float> _speechBuffer = new();
     // Pre-buffer: keeps the last ~300ms of audio before VAD triggers,
     // so the beginning of speech isn't lost.
@@ -112,6 +114,34 @@ public sealed class AudioPipeline : IAsyncDisposable
         set => _isMuted = value;
     }
 
+    public bool IsUsingSileroVad => _sileroVad is { IsLoaded: true };
+
+    public void AttachSileroVad(VoiceActivityDetector vad, bool takeOwnership = false)
+    {
+        ArgumentNullException.ThrowIfNull(vad);
+        if (_ownsSileroVad) _sileroVad?.Dispose();
+        _sileroVad = vad;
+        _ownsSileroVad = takeOwnership;
+    }
+
+    public bool TryLoadSileroVad(string? modelPath)
+    {
+        if (string.IsNullOrWhiteSpace(modelPath) || !System.IO.File.Exists(modelPath))
+            return false;
+        try
+        {
+            var vad = new VoiceActivityDetector(_logger);
+            vad.LoadModel(modelPath);
+            AttachSileroVad(vad, takeOwnership: true);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.Debug($"AudioPipeline: Silero VAD load skipped ({ex.Message})");
+            return false;
+        }
+    }
+
     public AudioPipeline(IOpenClawLogger logger, SpeechToTextService stt)
         : this(logger, (ISpeechToTextService)stt)
     {
@@ -180,13 +210,19 @@ public sealed class AudioPipeline : IAsyncDisposable
                 _dataCallbackCount = 0;
                 _vadChunkCount = 0;
 
+                if (_sileroVad == null && !string.IsNullOrWhiteSpace(options.SileroVadModelPath))
+                    TryLoadSileroVad(options.SileroVadModelPath);
+                else
+                    _sileroVad?.ResetState();
+
                 if (!TrySetState(generation, AudioPipelineState.Listening))
                     return;
 
                 var captureFormat = _captureFormat ?? throw new InvalidOperationException("Audio capture format was not initialized.");
                 var sttStatus = _stt.IsModelLoaded ? "loaded" : "NOT loaded";
-                _logger.Info($"Audio pipeline started: {captureFormat.SampleRate}Hz {captureFormat.BitsPerSample}bit {captureFormat.Channels}ch → 16kHz mono, VAD=energy, STT={sttStatus}");
-                DiagnosticMessage?.Invoke($"Mic: {captureFormat.SampleRate}Hz, STT model: {sttStatus}");
+                var vadKind = IsUsingSileroVad ? "silero" : "energy";
+                _logger.Info($"Audio pipeline started: {captureFormat.SampleRate}Hz {captureFormat.BitsPerSample}bit {captureFormat.Channels}ch → 16kHz mono, VAD={vadKind}, STT={sttStatus}");
+                DiagnosticMessage?.Invoke($"Mic: {captureFormat.SampleRate}Hz, VAD={vadKind}, STT model: {sttStatus}");
             }
             catch (System.Runtime.InteropServices.COMException ex) when (
                 ex.HResult == unchecked((int)0x80070005) || // E_ACCESSDENIED
@@ -449,15 +485,29 @@ public sealed class AudioPipeline : IAsyncDisposable
 
             _vadChunkCount++;
 
-            // Hysteresis: use a higher threshold to START detecting speech,
-            // and a lower threshold to STAY in speech mode. This prevents
-            // brief pauses between words from ending the utterance.
-            const float startThreshold = 0.03f;  // energy to begin speech
-            const float stayThreshold = 0.008f;   // energy to remain in speech (much lower)
-
-            bool chunkIsSpeech = _isSpeaking
-                ? energy >= stayThreshold
-                : energy >= startThreshold;
+            // Use Silero VAD ONNX probability when loaded; fallback to RMS energy hysteresis.
+            float vadSignal = energy;
+            bool chunkIsSpeech;
+            if (_sileroVad is { IsLoaded: true })
+            {
+                try
+                {
+                    vadSignal = _sileroVad.ProcessChunk(chunk);
+                    float startProb = Math.Clamp(_options.VadThreshold, 0.1f, 0.95f);
+                    float stayProb = Math.Max(0.15f, startProb * 0.55f);
+                    chunkIsSpeech = _isSpeaking ? vadSignal >= stayProb : vadSignal >= startProb;
+                }
+                catch
+                {
+                    chunkIsSpeech = _isSpeaking ? energy >= 0.008f : energy >= 0.03f;
+                }
+            }
+            else
+            {
+                const float startThreshold = 0.03f;  // energy to begin speech
+                const float stayThreshold = 0.008f;   // energy to remain in speech (much lower)
+                chunkIsSpeech = _isSpeaking ? energy >= stayThreshold : energy >= startThreshold;
+            }
 
             if (chunkIsSpeech)
             {
@@ -466,7 +516,7 @@ public sealed class AudioPipeline : IAsyncDisposable
                     _isSpeaking = true;
                     _silenceChunksCount = 0;
                     _speechChunkCount = 0;
-                    try { VoiceActivityChanged?.Invoke(new VadEvent { IsSpeaking = true, Probability = energy }); }
+                    try { VoiceActivityChanged?.Invoke(new VadEvent { IsSpeaking = true, Probability = vadSignal }); }
                     catch (Exception ex) { _logger.Debug($"AudioPipeline: VoiceActivityChanged(start) handler threw: {ex.Message}"); }
                     SafeRaiseDiag("🗣️ Listening...");
 
@@ -1054,6 +1104,11 @@ public sealed class AudioPipeline : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await StopAsync();
+        if (_ownsSileroVad)
+        {
+            _sileroVad?.Dispose();
+            _sileroVad = null;
+        }
     }
 
     // Helpers: per-frame UI event invokers throw if a subscriber misbehaves.

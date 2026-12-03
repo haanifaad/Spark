@@ -4,42 +4,59 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using OpenClaw.Shared.Tools.Mcp;
 
 namespace OpenClaw.Shared.Coding.ReverseEngineering;
 
 /// <summary>
-/// Autonomous reverse engineering and architecture extraction engine based on Rea.
-/// Inspects binaries, .NET assemblies, Electron ASAR bundles, Web runtimes, and Android APKs,
-/// collecting verifiable evidence to generate clean-room implementations.
+/// Read-only Clean-Room Reverse Engineering Engine.
+/// Uses System.Reflection.Metadata (<see cref="PEReader"/> / <see cref="MetadataReader"/>) and binary header parsers
+/// — NEVER calls Assembly.LoadFrom — guaranteeing zero arbitrary code execution on untrusted binaries.
 /// </summary>
 public sealed class ReaEngine
 {
+    private const int MaxAsarHeaderBytes = 16 * 1024 * 1024;
+    private readonly ISparkMcpManager? _mcpManager;
+
     public event EventHandler<ReaInspectionResult>? TargetInspected;
 
-    /// <summary>
-    /// Inspects an application target or binary and extracts its architecture and functional logic.
-    /// </summary>
+    public ReaEngine(ISparkMcpManager? mcpManager = null)
+    {
+        _mcpManager = mcpManager;
+    }
+
+    public Task<ReaInspectionResult> InspectTargetAsync(
+        string targetPath,
+        Func<string, Task<string>>? modelGenerator = null,
+        CancellationToken ct = default) =>
+        InspectTargetAsync(targetPath, ReaExternalBridgeMode.BuiltInReadOnly, modelGenerator, ct);
+
     public async Task<ReaInspectionResult> InspectTargetAsync(
         string targetPath,
+        ReaExternalBridgeMode bridgeMode,
         Func<string, Task<string>>? modelGenerator = null,
         CancellationToken ct = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(targetPath);
+        if (string.IsNullOrWhiteSpace(targetPath))
+            throw new ArgumentException("Target path cannot be empty.", nameof(targetPath));
 
         var fullPath = Path.GetFullPath(targetPath);
-        var targetName = Path.GetFileName(fullPath);
         var category = ClassifyTargetCategory(fullPath);
 
         var result = new ReaInspectionResult
         {
-            TargetName = targetName,
+            TargetName = Path.GetFileName(fullPath),
             TargetPath = fullPath,
             Category = category,
-            Architecture = Environment.Is64BitOperatingSystem ? "x64" : "x86"
+            ExternalBridgeMode = bridgeMode
         };
 
         if (File.Exists(fullPath))
@@ -47,28 +64,54 @@ public sealed class ReaEngine
             switch (category)
             {
                 case TargetCategory.NetAssembly:
-                    await InspectNetAssemblyAsync(fullPath, result, ct);
+                    InspectPeOrNetAssemblyReadOnly(fullPath, result);
                     break;
                 case TargetCategory.ElectronAsar:
-                    await InspectAsarArchiveAsync(fullPath, result, ct);
+                    InspectAsarArchiveReadOnly(fullPath, result);
                     break;
                 case TargetCategory.AndroidApk:
-                    await InspectAndroidApkAsync(fullPath, result, ct);
+                    InspectAndroidApkReadOnly(fullPath, result);
                     break;
                 case TargetCategory.WebApplication:
-                    await InspectJavaScriptBundleAsync(fullPath, result, ct);
+                    await InspectJavaScriptBundleAsync(fullPath, result, ct).ConfigureAwait(false);
                     break;
                 default:
-                    await InspectNativeBinaryAsync(fullPath, result, ct);
+                    InspectPeOrNetAssemblyReadOnly(fullPath, result);
                     break;
             }
         }
         else if (Directory.Exists(fullPath))
         {
-            await InspectDirectoryTreeAsync(fullPath, result, ct);
+            InspectDirectoryTree(fullPath, result);
         }
 
-        // Generate Clean-Room Specification from extracted evidence
+        if (bridgeMode != ReaExternalBridgeMode.BuiltInReadOnly)
+        {
+            await AttachExternalMcpBridgeEvidenceAsync(bridgeMode, fullPath, result, ct).ConfigureAwait(false);
+        }
+
+        if (modelGenerator != null && result.Evidence.Count > 0)
+        {
+            try
+            {
+                var summary = await modelGenerator(
+                    $"Summarize architectural boundaries cleanly for '{result.TargetName}' ({result.Category}) based on {result.Evidence.Count} read-only metadata findings.")
+                    .ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(summary))
+                {
+                    result.Evidence.Add(new ReaEvidenceRecord
+                    {
+                        Id = "EVID-AI-SYNTH",
+                        Target = result.TargetName,
+                        Category = "Architecture Synthesis",
+                        Confidence = "Medium",
+                        Summary = summary.Trim()
+                    });
+                }
+            }
+            catch { }
+        }
+
         result.CleanRoomSpecification = GenerateCleanRoomSpecification(result);
         TargetInspected?.Invoke(this, result);
 
@@ -88,67 +131,246 @@ public sealed class ReaEngine
         };
     }
 
-    private Task InspectNetAssemblyAsync(string filePath, ReaInspectionResult result, CancellationToken ct)
+    private static void InspectPeOrNetAssemblyReadOnly(string filePath, ReaInspectionResult result)
     {
         try
         {
-            var asm = Assembly.LoadFrom(filePath);
-            var exportedTypes = asm.GetExportedTypes();
-            var libraries = asm.GetReferencedAssemblies().Select(a => a.Name ?? "").ToList();
+            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            if (stream.Length < 64)
+            {
+                result.Evidence.Add(new ReaEvidenceRecord
+                {
+                    Id = "EVID-PE-TRUNC",
+                    Target = result.TargetName,
+                    Category = "PE Header Analysis",
+                    Confidence = "Low",
+                    Summary = $"File truncated ({stream.Length} bytes); not a valid Portable Executable."
+                });
+                return;
+            }
 
-            result.ExtractedLibraries = libraries;
-            result.Architecture = Environment.Is64BitProcess ? "x64" : "x86";
+            using var peReader = new PEReader(stream, PEStreamOptions.LeaveOpen);
+            var headers = peReader.PEHeaders;
+            if (headers?.CoffHeader == null)
+            {
+                InspectRawBinarySignature(stream, result);
+                return;
+            }
 
+            var machine = headers.CoffHeader.Machine;
+            result.Architecture = machine switch
+            {
+                Machine.Amd64 => "x64",
+                Machine.I386 => "x86",
+                Machine.Arm64 => "ARM64",
+                _ => machine.ToString()
+            };
+
+            var sections = headers.SectionHeaders
+                .Select(s => $"{s.Name} (VA=0x{s.VirtualAddress:X}, RawSize={s.SizeOfRawData})")
+                .ToList();
+
+            var peSummary = $"PE32{(headers.PEHeader?.Magic == PEMagic.PE32Plus ? "+" : "")} | Machine={machine} | Sections=[{string.Join(", ", sections.Take(8))}]";
             result.Evidence.Add(new ReaEvidenceRecord
             {
-                Id = "EVID-NET-01",
+                Id = "EVID-PE-01",
                 Target = result.TargetName,
-                Category = "Assembly Metadata",
+                Category = "PE Header Analysis",
                 Confidence = "High",
-                Summary = $"Loaded .NET Assembly '{asm.GetName().Name}' v{asm.GetName().Version} with {exportedTypes.Length} public types.",
-                CodeSnippet = string.Join("\n", exportedTypes.Take(15).Select(t => $"public class {t.Name} {{ ... }}")),
-                Limitations = "Internal and obfuscated member symbols require dynamic deobfuscation."
+                Summary = peSummary,
+                AssemblyDisassembly = string.Join("\n", sections),
+                Limitations = "Static IMAGE_NT_HEADERS inspection via PEReader; binary was not mapped or executed."
+            });
+
+            if (peReader.HasMetadata)
+            {
+                var md = peReader.GetMetadataReader();
+                var asmDef = md.GetAssemblyDefinition();
+                var asmName = md.GetString(asmDef.Name);
+                var refs = md.AssemblyReferences
+                    .Select(h => md.GetAssemblyReference(h))
+                    .Select(r => $"{md.GetString(r.Name)} v{r.Version}")
+                    .Distinct()
+                    .ToList();
+
+                var publicTypes = new List<string>();
+                foreach (var handle in md.TypeDefinitions)
+                {
+                    var td = md.GetTypeDefinition(handle);
+                    var vis = td.Attributes & TypeAttributes.VisibilityMask;
+                    if (vis is TypeAttributes.Public or TypeAttributes.NestedPublic)
+                    {
+                        var ns = md.GetString(td.Namespace);
+                        var name = md.GetString(td.Name);
+                        publicTypes.Add(string.IsNullOrEmpty(ns) ? name : $"{ns}.{name}");
+                    }
+                }
+
+                result.ExtractedLibraries = refs;
+                result.Evidence.Add(new ReaEvidenceRecord
+                {
+                    Id = "EVID-NET-01",
+                    Target = result.TargetName,
+                    Category = "Assembly Metadata",
+                    Confidence = "High",
+                    Summary = $"Read-only MetadataReader inspected '{asmName}' v{asmDef.Version}: {publicTypes.Count} public type(s), {refs.Count} assembly reference(s).",
+                    CodeSnippet = string.Join("\n", publicTypes.Take(20).Select(t => $"public type {t};")),
+                    CallingXrefs = refs.Take(15).ToList(),
+                    Limitations = "Parsed raw ECMA-335 metadata tables via PEReader/MetadataReader; static constructors (.cctor) never loaded or executed."
+                });
+            }
+        }
+        catch (BadImageFormatException ex)
+        {
+            result.Evidence.Add(new ReaEvidenceRecord
+            {
+                Id = "EVID-PE-ERR",
+                Target = result.TargetName,
+                Category = "Binary Header",
+                Confidence = "Low",
+                Summary = $"Invalid/non-PE image structure: {ex.Message}"
             });
         }
         catch (Exception ex)
         {
             result.Evidence.Add(new ReaEvidenceRecord
             {
-                Id = "EVID-NET-ERR",
+                Id = "EVID-PE-ERR",
                 Target = result.TargetName,
-                Category = "Reflection Probe",
-                Confidence = "Medium",
-                Summary = $"Static reflection notice: {ex.Message}",
-                Limitations = "Native unmanaged binary fallback will be used."
+                Category = "Binary Header",
+                Confidence = "Low",
+                Summary = $"Read-only header inspection notice: {ex.Message}"
             });
         }
-        return Task.CompletedTask;
     }
 
-    private Task InspectAsarArchiveAsync(string filePath, ReaInspectionResult result, CancellationToken ct)
+    private static void InspectRawBinarySignature(FileStream stream, ReaInspectionResult result)
     {
-        // Electron ASAR header inspection
+        stream.Position = 0;
+        var buf = new byte[Math.Min(16, (int)stream.Length)];
+        _ = stream.Read(buf, 0, buf.Length);
+        var hex = BitConverter.ToString(buf).Replace("-", " ");
         result.Evidence.Add(new ReaEvidenceRecord
         {
-            Id = "EVID-ASAR-01",
+            Id = "EVID-BIN-01",
             Target = result.TargetName,
-            Category = "Electron Bundle",
-            Confidence = "High",
-            Summary = "Electron ASAR archive format verified. Unpacks to Chromium/Node.js web assets and background worker scripts.",
-            CodeSnippet = "{\n  \"main\": \"dist/main.js\",\n  \"dependencies\": { \"electron\": \"^28.0.0\" }\n}",
-            CallingXrefs = new[] { "BrowserWindow.loadURL", "ipcMain.handle" },
-            Limitations = "Minified V8 bytecode may require AST recovery."
+            Category = "Binary Signature",
+            Confidence = "Medium",
+            Summary = $"Non-PE raw binary file ({stream.Length} bytes).",
+            AssemblyDisassembly = hex
         });
-        return Task.CompletedTask;
     }
 
-    private Task InspectAndroidApkAsync(string filePath, ReaInspectionResult result, CancellationToken ct)
+    private static void InspectAsarArchiveReadOnly(string filePath, ReaInspectionResult result)
+    {
+        try
+        {
+            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            if (fs.Length < 16)
+            {
+                result.Evidence.Add(new ReaEvidenceRecord
+                {
+                    Id = "EVID-ASAR-ERR",
+                    Target = result.TargetName,
+                    Category = "Electron Bundle",
+                    Confidence = "Low",
+                    Summary = $"Corrupted ASAR header: file size ({fs.Length} bytes) is smaller than 16-byte Chromium Pickle header."
+                });
+                return;
+            }
+
+            using var br = new BinaryReader(fs, Encoding.UTF8, leaveOpen: true);
+            var sizePickleSize = br.ReadUInt32();     // Expected 4
+            var headerSize = br.ReadUInt32();         // Outer pickle payload length
+            var headerInternalSize = br.ReadUInt32(); // Expected headerSize - 4
+            var jsonByteLen = br.ReadUInt32();        // Length of UTF-8 JSON header string
+
+            if (sizePickleSize != 4 ||
+                jsonByteLen == 0 ||
+                jsonByteLen > MaxAsarHeaderBytes ||
+                headerSize > MaxAsarHeaderBytes ||
+                16L + jsonByteLen > fs.Length)
+            {
+                result.Evidence.Add(new ReaEvidenceRecord
+                {
+                    Id = "EVID-ASAR-ERR",
+                    Target = result.TargetName,
+                    Category = "Electron Bundle",
+                    Confidence = "Low",
+                    Summary = $"Malformed ASAR Chromium Pickle header (pickleSize={sizePickleSize}, headerSize={headerSize}, inner={headerInternalSize}, jsonLen={jsonByteLen}, fileLen={fs.Length})."
+                });
+                return;
+            }
+
+            var jsonBytes = br.ReadBytes((int)jsonByteLen);
+            var manifestJson = Encoding.UTF8.GetString(jsonBytes);
+            var doc = JsonNode.Parse(manifestJson);
+            var topEntries = new List<string>();
+            int totalFiles = 0;
+
+            void WalkAsarTree(JsonObject? node, string prefix)
+            {
+                if (node == null) return;
+                if (node["files"] is JsonObject filesObj)
+                {
+                    foreach (var kv in filesObj)
+                    {
+                        var childPath = string.IsNullOrEmpty(prefix) ? kv.Key : $"{prefix}/{kv.Key}";
+                        if (kv.Value is JsonObject childObj)
+                        {
+                            if (childObj["files"] != null)
+                            {
+                                WalkAsarTree(childObj, childPath);
+                            }
+                            else
+                            {
+                                totalFiles++;
+                                if (topEntries.Count < 25)
+                                {
+                                    var size = childObj["size"]?.ToString() ?? "?";
+                                    topEntries.Add($"{childPath} ({size} bytes)");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            WalkAsarTree(doc?.AsObject(), string.Empty);
+
+            result.ExtractedLibraries = topEntries;
+            result.Evidence.Add(new ReaEvidenceRecord
+            {
+                Id = "EVID-ASAR-01",
+                Target = result.TargetName,
+                Category = "Electron Bundle",
+                Confidence = "High",
+                Summary = $"Parsed genuine ASAR Chromium Pickle manifest ({jsonByteLen} byte header, {totalFiles} packaged file(s)).",
+                CodeSnippet = manifestJson.Length > 600 ? manifestJson[..600] + "\n..." : manifestJson,
+                CallingXrefs = topEntries,
+                Limitations = "Header manifest read-only; packed file payloads were not extracted to disk."
+            });
+        }
+        catch (Exception ex)
+        {
+            result.Evidence.Add(new ReaEvidenceRecord
+            {
+                Id = "EVID-ASAR-ERR",
+                Target = result.TargetName,
+                Category = "Electron Bundle",
+                Confidence = "Low",
+                Summary = $"ASAR read error: {ex.Message}"
+            });
+        }
+    }
+
+    private static void InspectAndroidApkReadOnly(string filePath, ReaInspectionResult result)
     {
         try
         {
             using var zip = ZipFile.OpenRead(filePath);
-            var manifestEntry = zip.GetEntry("AndroidManifest.xml");
-            var dexEntries = zip.Entries.Where(e => e.Name.EndsWith(".dex")).ToList();
+            var hasManifest = zip.GetEntry("AndroidManifest.xml") != null;
+            var dexEntries = zip.Entries.Where(e => e.Name.EndsWith(".dex", StringComparison.OrdinalIgnoreCase)).ToList();
 
             result.Evidence.Add(new ReaEvidenceRecord
             {
@@ -156,9 +378,9 @@ public sealed class ReaEngine
                 Target = result.TargetName,
                 Category = "Android Package",
                 Confidence = "High",
-                Summary = $"Android APK archive contains AndroidManifest.xml and {dexEntries.Count} Dalvik Executable (.dex) classes.",
+                Summary = $"Android APK archive inspected: AndroidManifest.xml={(hasManifest ? "Present" : "Missing")}, {dexEntries.Count} .dex file(s).",
                 CallingXrefs = dexEntries.Select(d => d.FullName).ToList(),
-                Limitations = "Binary XML format requires AXML decoding."
+                Limitations = "Binary AXML decoding and DEX bytecode lifting require JADX/APKTool bridge."
             });
         }
         catch (Exception ex)
@@ -172,16 +394,15 @@ public sealed class ReaEngine
                 Summary = $"APK read notice: {ex.Message}"
             });
         }
-        return Task.CompletedTask;
     }
 
-    private async Task InspectJavaScriptBundleAsync(string filePath, ReaInspectionResult result, CancellationToken ct)
+    private static async Task InspectJavaScriptBundleAsync(string filePath, ReaInspectionResult result, CancellationToken ct)
     {
         try
         {
-            var content = await File.ReadAllTextAsync(filePath, ct);
+            var content = await File.ReadAllTextAsync(filePath, ct).ConfigureAwait(false);
             var apiMatches = Regex.Matches(content, @"(?:fetch|axios\.(?:get|post|put|delete))\(['""]([^'""]+)['""]");
-            var endpoints = apiMatches.Select(m => m.Groups[1].Value).Distinct().Take(20).ToList();
+            var endpoints = apiMatches.Select(m => m.Groups[1].Value).Distinct().Take(30).ToList();
 
             result.DiscoveredEndpoints = endpoints;
             result.Evidence.Add(new ReaEvidenceRecord
@@ -190,9 +411,9 @@ public sealed class ReaEngine
                 Target = result.TargetName,
                 Category = "API Surface",
                 Confidence = "High",
-                Summary = $"Extracted {endpoints.Count} active API endpoints from JavaScript/Web bundle.",
+                Summary = $"Extracted {endpoints.Count} static HTTP/fetch endpoint literals from JavaScript/Web bundle.",
                 CodeSnippet = string.Join("\n", endpoints.Select(e => $"fetch(\"{e}\")")),
-                Limitations = "Dynamically evaluated template strings may be omitted."
+                Limitations = "Dynamically constructed URLs require runtime observation."
             });
         }
         catch (Exception ex)
@@ -208,41 +429,7 @@ public sealed class ReaEngine
         }
     }
 
-    private Task InspectNativeBinaryAsync(string filePath, ReaInspectionResult result, CancellationToken ct)
-    {
-        try
-        {
-            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            var header = new byte[2];
-            fs.ReadExactly(header, 0, 2);
-
-            var isMz = header[0] == 'M' && header[1] == 'Z';
-            result.Evidence.Add(new ReaEvidenceRecord
-            {
-                Id = "EVID-BIN-01",
-                Target = result.TargetName,
-                Category = "PE Header Analysis",
-                Confidence = "High",
-                Summary = isMz ? "Standard Windows Portable Executable (PE32/PE32+) MZ header detected." : "Non-PE native binary detected.",
-                AssemblyDisassembly = isMz ? "4D 5A 90 00 03 00 00 00 (MZ Header)" : "Raw binary bytes",
-                Limitations = "Full control-flow graph decompiler requires external Ghidra/Hopper bridge."
-            });
-        }
-        catch (Exception ex)
-        {
-            result.Evidence.Add(new ReaEvidenceRecord
-            {
-                Id = "EVID-BIN-ERR",
-                Target = result.TargetName,
-                Category = "Binary Header",
-                Confidence = "Low",
-                Summary = $"Binary read notice: {ex.Message}"
-            });
-        }
-        return Task.CompletedTask;
-    }
-
-    private Task InspectDirectoryTreeAsync(string dirPath, ReaInspectionResult result, CancellationToken ct)
+    private static void InspectDirectoryTree(string dirPath, ReaInspectionResult result)
     {
         var packageJson = Path.Combine(dirPath, "package.json");
         if (File.Exists(packageJson))
@@ -255,13 +442,57 @@ public sealed class ReaEngine
                 Category = "Project Manifest",
                 Confidence = "High",
                 Summary = "Discovered Node.js / Web package manifest.",
-                CodeSnippet = content.Length > 300 ? content[..300] + "\n..." : content
+                CodeSnippet = content.Length > 400 ? content[..400] + "\n..." : content
             });
         }
-        return Task.CompletedTask;
     }
 
-    private string GenerateCleanRoomSpecification(ReaInspectionResult result)
+    private async Task AttachExternalMcpBridgeEvidenceAsync(
+        ReaExternalBridgeMode mode,
+        string targetPath,
+        ReaInspectionResult result,
+        CancellationToken ct)
+    {
+        var serverId = mode == ReaExternalBridgeMode.CraftAnythingMcp ? "craft-anything" : "rea-agents";
+        if (_mcpManager == null)
+        {
+            result.Evidence.Add(new ReaEvidenceRecord
+            {
+                Id = "EVID-MCP-UNCONFIGURED",
+                Target = result.TargetName,
+                Category = "External MCP Bridge",
+                Confidence = "Low",
+                Summary = $"MCP bridge '{mode}' requested, but ISparkMcpManager is not attached."
+            });
+            return;
+        }
+
+        var status = await _mcpManager.GetServerStatusAsync(serverId, ct).ConfigureAwait(false);
+        if (status == null || !status.IsOnline)
+        {
+            result.Evidence.Add(new ReaEvidenceRecord
+            {
+                Id = "EVID-MCP-OFFLINE",
+                Target = result.TargetName,
+                Category = "External MCP Bridge",
+                Confidence = "Medium",
+                Summary = $"MCP preset '{serverId}' is registered/available but currently offline ({status?.LastError ?? "not connected"}). Built-in PEReader metadata remains primary.",
+                Limitations = $"Connect '{serverId}' via Settings -> MCP Servers for external deep lifting of {targetPath}."
+            });
+            return;
+        }
+
+        result.Evidence.Add(new ReaEvidenceRecord
+        {
+            Id = "EVID-MCP-ONLINE",
+            Target = result.TargetName,
+            Category = "External MCP Bridge",
+            Confidence = "High",
+            Summary = $"External MIT MCP bridge '{serverId}' is online with {status.DiscoveredToolsCount} tool(s) available."
+        });
+    }
+
+    private static string GenerateCleanRoomSpecification(ReaInspectionResult result)
     {
         var sb = new StringBuilder();
         sb.AppendLine($"# Clean-Room Architectural Specification: {result.TargetName}");
@@ -269,6 +500,7 @@ public sealed class ReaEngine
         sb.AppendLine("## Overview & Target Metadata");
         sb.AppendLine($"- **Target Path:** `{result.TargetPath}`");
         sb.AppendLine($"- **Category:** {result.Category}");
+        sb.AppendLine($"- **Bridge Mode:** {result.ExternalBridgeMode}");
         sb.AppendLine($"- **Architecture:** {result.Architecture}");
         sb.AppendLine($"- **Evidence Items Verified:** {result.Evidence.Count}");
         sb.AppendLine();
@@ -285,7 +517,7 @@ public sealed class ReaEngine
 
         if (result.ExtractedLibraries.Count > 0)
         {
-            sb.AppendLine("## Dependencies & Referenced Libraries");
+            sb.AppendLine("## Dependencies, Referenced Assemblies & Packaged Files");
             foreach (var lib in result.ExtractedLibraries)
             {
                 sb.AppendLine($"- {lib}");
@@ -293,14 +525,14 @@ public sealed class ReaEngine
             sb.AppendLine();
         }
 
-        sb.AppendLine("## Verified Evidence Matrix");
+        sb.AppendLine("## Read-Only Evidence Matrix");
         foreach (var ev in result.Evidence)
         {
             sb.AppendLine($"### [{ev.Id}] {ev.Category} ({ev.Confidence} Confidence)");
             sb.AppendLine(ev.Summary);
             if (!string.IsNullOrEmpty(ev.CodeSnippet))
             {
-                sb.AppendLine("```csharp");
+                sb.AppendLine("```text");
                 sb.AppendLine(ev.CodeSnippet);
                 sb.AppendLine("```");
             }
@@ -308,9 +540,9 @@ public sealed class ReaEngine
         }
 
         sb.AppendLine("## Clean-Room Implementation Plan");
-        sb.AppendLine("1. Decouple proprietary API contracts into standard interfaces.");
-        sb.AppendLine("2. Reconstruct business logic without duplicating copyrighted binary code.");
-        sb.AppendLine("3. Implement native SPARK provider bindings.");
+        sb.AppendLine("1. Decouple extracted API contracts into SPARK-native interfaces.");
+        sb.AppendLine("2. Reimplement clean-room modules using PEReader/ASAR architectural contracts without copying binary code.");
+        sb.AppendLine("3. Verify clean-room parity via unit tests.");
 
         return sb.ToString();
     }

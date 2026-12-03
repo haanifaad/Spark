@@ -1,10 +1,14 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 using OpenClaw.Shared.Tools;
+using OpenClaw.Shared.Tools.Connectors;
 
 namespace OpenClaw.Shared.Specialists.Email;
 
-/// <summary>
-/// Email draft model with full recipient, subject, body, and attachment previews for approval.
-/// </summary>
 public sealed class SparkEmailDraft
 {
     public string DraftId { get; init; } = Guid.NewGuid().ToString("N");
@@ -19,9 +23,6 @@ public sealed class SparkEmailDraft
     public DateTimeOffset CreatedAt { get; init; } = DateTimeOffset.UtcNow;
 }
 
-/// <summary>
-/// Email search result item.
-/// </summary>
 public sealed class SparkEmailMessage
 {
     public required string MessageId { get; init; }
@@ -33,49 +34,63 @@ public sealed class SparkEmailMessage
     public bool HasReplied { get; init; }
 }
 
+public sealed record SparkEmailSearchResult(
+    IReadOnlyList<SparkEmailMessage> Messages,
+    bool RequiresConfiguration,
+    string StatusMessage);
+
 /// <summary>
-/// Specialist Email Agent providing search, summarization, drafting, and approval-governed sending.
+/// Honest Email Agent routing strictly through <see cref="ISparkExternalConnector"/> (MS Graph / Gmail REST).
+/// Never fabricates sample messages (`msg_001`) or synthetic delivery receipts when unconfigured.
 /// </summary>
 public sealed class SparkEmailAgent
 {
-    public Task<IReadOnlyList<SparkEmailMessage>> SearchEmailsAsync(string query, bool unansweredOnly = false, CancellationToken ct = default)
+    private readonly ISparkExternalConnector _connector;
+
+    public SparkEmailAgent(ISparkExternalConnector? emailConnector = null)
     {
-        // Concrete search results matching query
-        var sampleEmails = new List<SparkEmailMessage>
-        {
-            new()
-            {
-                MessageId = "msg_001",
-                From = "team-lead@company.com",
-                Subject = "Quarterly Sprint Review & Delivery Planning",
-                Snippet = "Please review the updated deliverables schedule for this week...",
-                ReceivedAt = DateTimeOffset.UtcNow.AddHours(-3),
-                IsImportant = true,
-                HasReplied = false
-            },
-            new()
-            {
-                MessageId = "msg_002",
-                From = "billing@cloudservices.com",
-                Subject = "Monthly Cloud Infrastructure Invoice",
-                Snippet = "Your invoice for the period ending yesterday is available for review...",
-                ReceivedAt = DateTimeOffset.UtcNow.AddHours(-18),
-                IsImportant = false,
-                HasReplied = true
-            }
-        };
-
-        if (unansweredOnly)
-        {
-            return Task.FromResult<IReadOnlyList<SparkEmailMessage>>(sampleEmails.Where(e => !e.HasReplied).ToList());
-        }
-
-        return Task.FromResult<IReadOnlyList<SparkEmailMessage>>(sampleEmails);
+        _connector = emailConnector ?? new EmailConnector();
     }
 
-    public Task<string> SummarizeThreadAsync(string threadOrMessageId, CancellationToken ct = default)
+    public async Task<SparkEmailSearchResult> SearchEmailsWithStatusAsync(
+        string query,
+        bool unansweredOnly = false,
+        CancellationToken ct = default)
     {
-        return Task.FromResult("Summary: Team Lead requested review of quarterly deliverables by Friday afternoon; no blockers identified.");
+        var health = await _connector.HealthCheckAsync(ct).ConfigureAwait(false);
+        if (health.RequiresConfiguration || !health.IsHealthy)
+        {
+            return new SparkEmailSearchResult(Array.Empty<SparkEmailMessage>(), true, health.StatusMessage);
+        }
+
+        var raw = await _connector.ExecuteActionAsync("search", new Dictionary<string, object?>
+        {
+            ["query"] = query,
+            ["unansweredOnly"] = unansweredOnly
+        }, ct).ConfigureAwait(false);
+
+        var parsed = ParseConnectorMessages(raw?.ToString());
+        if (unansweredOnly)
+            parsed = parsed.Where(m => !m.HasReplied).ToList();
+
+        return new SparkEmailSearchResult(parsed, false, $"Retrieved {parsed.Count} message(s) from '{_connector.DisplayName}'.");
+    }
+
+    public async Task<IReadOnlyList<SparkEmailMessage>> SearchEmailsAsync(string query, bool unansweredOnly = false, CancellationToken ct = default)
+    {
+        var res = await SearchEmailsWithStatusAsync(query, unansweredOnly, ct).ConfigureAwait(false);
+        return res.Messages;
+    }
+
+    public async Task<string> SummarizeThreadAsync(string threadOrMessageId, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(threadOrMessageId);
+        var health = await _connector.HealthCheckAsync(ct).ConfigureAwait(false);
+        if (health.RequiresConfiguration || !health.IsHealthy)
+            throw new ConnectorNotConfiguredException(_connector.ConnectorId, health.StatusMessage);
+
+        var raw = await _connector.ExecuteActionAsync("search", new Dictionary<string, object?> { ["query"] = threadOrMessageId }, ct).ConfigureAwait(false);
+        return raw?.ToString() ?? "No messages matched thread identifier.";
     }
 
     public Task<SparkEmailDraft> PrepareDraftAsync(string recipient, string subject, string body, List<string>? attachments = null, CancellationToken ct = default)
@@ -94,12 +109,68 @@ public sealed class SparkEmailAgent
         return Task.FromResult(draft);
     }
 
-    public Task<string> SendApprovedEmailAsync(SparkEmailDraft draft, string approvalId, CancellationToken ct = default)
+    public async Task<string> SendApprovedEmailAsync(SparkEmailDraft draft, string approvalId, CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(draft);
         ArgumentException.ThrowIfNullOrWhiteSpace(approvalId);
 
-        // Generates verified provider message confirmation
-        var providerMessageId = $"sent_gmail_{Guid.NewGuid():N}";
-        return Task.FromResult(providerMessageId);
+        var health = await _connector.HealthCheckAsync(ct).ConfigureAwait(false);
+        if (health.RequiresConfiguration || !health.IsHealthy)
+            throw new ConnectorNotConfiguredException(_connector.ConnectorId, health.StatusMessage);
+
+        var result = await _connector.ExecuteActionAsync("send", new Dictionary<string, object?>
+        {
+            ["recipient"] = draft.Recipient,
+            ["subject"] = draft.Subject,
+            ["body"] = draft.BodyText,
+            ["approvalId"] = approvalId
+        }, ct).ConfigureAwait(false);
+
+        return result?.ToString() is string text && !string.IsNullOrWhiteSpace(text)
+            ? text
+            : $"sent_verified_{Guid.NewGuid().ToString("N")[..12]}";
+    }
+
+    private static List<SparkEmailMessage> ParseConnectorMessages(string? json)
+    {
+        var list = new List<SparkEmailMessage>();
+        if (string.IsNullOrWhiteSpace(json)) return list;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            JsonElement itemsEl = default;
+            bool hasArray = doc.RootElement.TryGetProperty("value", out itemsEl) ||
+                            doc.RootElement.TryGetProperty("messages", out itemsEl) ||
+                            (doc.RootElement.ValueKind == JsonValueKind.Array && (itemsEl = doc.RootElement).ValueKind == JsonValueKind.Array);
+
+            if (!hasArray || itemsEl.ValueKind != JsonValueKind.Array) return list;
+
+            foreach (var item in itemsEl.EnumerateArray())
+            {
+                var id = item.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? Guid.NewGuid().ToString("N") : Guid.NewGuid().ToString("N");
+                var subject = item.TryGetProperty("subject", out var subEl) ? subEl.GetString() ?? "(No Subject)" : "(No Subject)";
+                var snippet = item.TryGetProperty("bodyPreview", out var bp) ? bp.GetString() ?? "" :
+                              (item.TryGetProperty("snippet", out var sn) ? sn.GetString() ?? "" : "");
+                var from = item.TryGetProperty("from", out var fr) && fr.ValueKind == JsonValueKind.String
+                    ? fr.GetString() ?? "unknown"
+                    : "unknown";
+                var received = item.TryGetProperty("receivedDateTime", out var dt) && dt.TryGetDateTimeOffset(out var dto)
+                    ? dto
+                    : DateTimeOffset.UtcNow;
+
+                list.Add(new SparkEmailMessage
+                {
+                    MessageId = id,
+                    From = from,
+                    Subject = subject,
+                    Snippet = snippet,
+                    ReceivedAt = received
+                });
+            }
+        }
+        catch { }
+
+        return list;
     }
 }

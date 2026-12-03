@@ -85,15 +85,36 @@ public sealed class PerceptionEngine : IPerceptionEngine
         var elements = new List<PerceptionElement>();
         if (inspectAccessibility)
         {
+            if (_operator is DesktopOperator desktopOp)
+            {
+                var uiaNodes = desktopOp.CaptureUiaControlTree(IntPtr.Zero);
+                foreach (var u in uiaNodes)
+                {
+                    elements.Add(new PerceptionElement
+                    {
+                        Role = u.ControlType,
+                        Name = u.Name,
+                        AutomationId = u.AutomationId,
+                        Bounds = u.BoundingRectangle,
+                        IsEnabled = u.IsEnabled,
+                        IsPassword = u.IsPassword,
+                        Source = "uia"
+                    });
+                }
+            }
             elements.AddRange(EnumerateVisibleWindowElements());
         }
+
+        // Redact visual screenshot when an active password field is detected (WP-16)
+        bool hasPasswordField = elements.Any(e => e.IsPassword);
+        var finalShot = hasPasswordField ? string.Empty : screenResult.Base64;
 
         return new PerceptionSnapshot
         {
             Width = screenResult.Width,
             Height = screenResult.Height,
             ScaleFactor = 1.0,
-            ScreenshotBase64 = screenResult.Base64,
+            ScreenshotBase64 = finalShot,
             ActiveWindowTitle = activeTitle,
             Elements = elements,
             Timestamp = DateTimeOffset.UtcNow

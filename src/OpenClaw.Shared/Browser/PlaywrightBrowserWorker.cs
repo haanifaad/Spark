@@ -1,36 +1,58 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using OpenClaw.Shared.Security;
+using OpenClaw.Shared.Tools.Mcp;
 
 namespace OpenClaw.Shared.Browser;
 
 /// <summary>
-/// Real Playwright-backed browser automation worker communicating over JSON-line IPC.
-/// Replaces simulated in-memory browser navigation with live Chromium rendering, DOM extraction,
-/// form interaction, click/scroll actions, and real PNG screenshots.
+/// Hardened async multi-context Playwright browser worker backed by Windows Job Objects,
+/// DNS-pinned SSRF protection, Accessibility @eN element targeting with DomSnapshotEpoch,
+/// SparkCredentialVault secret isolation, and image history pruning.
 /// </summary>
 public sealed class PlaywrightBrowserWorker : ISparkBrowserWorker, IDisposable
 {
+    private const int PruneImagesAt = 20;
+    private const int KeepImageResults = 2;
+    private const string DefaultContextId = "default";
+
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly SparkBrowserSessionSnapshot _snapshot = new();
     private readonly List<SparkBrowserActionRecord> _actionHistory = [];
+    private readonly ConcurrentDictionary<string, BrowserContextOptions> _contextOptions = new(StringComparer.OrdinalIgnoreCase);
     private readonly string _workerScriptPath;
+    private readonly SparkCredentialVault _vault;
+    private readonly Func<string, CancellationToken, Task<IPAddress[]>>? _customDnsResolver;
+    private readonly bool _allowLoopbackTestExemption;
+
+    private WindowsJobObject? _jobObject;
     private Process? _process;
     private StreamWriter? _stdin;
     private StreamReader? _stdout;
+    private bool _disposed;
 
     public bool Headless { get; set; } = true;
     public string? LastTextPreview { get; private set; }
 
-    public PlaywrightBrowserWorker(string? workerScriptPath = null)
+    public PlaywrightBrowserWorker(
+        string? workerScriptPath = null,
+        SparkCredentialVault? vault = null,
+        Func<string, CancellationToken, Task<IPAddress[]>>? customDnsResolver = null,
+        bool allowLoopbackTestExemption = false)
     {
         _workerScriptPath = workerScriptPath ?? ResolveWorkerScriptPath();
+        _vault = vault ?? SparkCredentialVault.Default;
+        _customDnsResolver = customDnsResolver;
+        _allowLoopbackTestExemption = allowLoopbackTestExemption;
     }
 
     private static string ResolveWorkerScriptPath()
@@ -46,20 +68,59 @@ public sealed class PlaywrightBrowserWorker : ISparkBrowserWorker, IDisposable
         return candidates.FirstOrDefault(File.Exists) ?? candidates[0];
     }
 
-    public async Task<SparkBrowserSessionSnapshot> NavigateAsync(string url, CancellationToken ct = default)
+    public async Task<string> CreateContextAsync(BrowserContextOptions options, CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(options);
+        var contextId = string.IsNullOrWhiteSpace(options.ContextId)
+            ? $"ctx_{Guid.NewGuid().ToString("N")[..8]}"
+            : options.ContextId;
+
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var effectiveExemption = options.AllowLoopbackTestExemption || _allowLoopbackTestExemption;
+            var normalized = options with { ContextId = contextId, AllowLoopbackTestExemption = effectiveExemption };
+
+            var resp = await SendIpcCommandAsync("create_context", new Dictionary<string, object?>
+            {
+                ["contextId"] = contextId,
+                ["headless"] = normalized.Headless,
+                ["viewportWidth"] = normalized.ViewportWidth,
+                ["viewportHeight"] = normalized.ViewportHeight,
+                ["allowLoopbackTestExemption"] = normalized.AllowLoopbackTestExemption
+            }, ct).ConfigureAwait(false);
+
+            using (resp)
+            {
+                if (!resp.RootElement.TryGetProperty("success", out var ok) || !ok.GetBoolean())
+                {
+                    var err = resp.RootElement.TryGetProperty("error", out var errEl) ? errEl.GetString() : "Failed to create browser context.";
+                    throw new InvalidOperationException(err);
+                }
+            }
+
+            _contextOptions[contextId] = normalized;
+            _snapshot.ActiveContextId = contextId;
+            return contextId;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<BrowserAxSnapshot> NavigateAndSnapshotAsync(string contextId, string url, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(contextId);
         ArgumentException.ThrowIfNullOrWhiteSpace(url);
 
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
-            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
-        {
-            throw new ArgumentException("Only HTTP and HTTPS URLs are permitted.", nameof(url));
-        }
+        var opts = _contextOptions.GetValueOrDefault(contextId);
+        var allowLoopback = (opts?.AllowLoopbackTestExemption ?? false) || _allowLoopbackTestExemption;
 
-        var (allowed, ssrfReason) = BrowserSsrfGuard.CheckUrl(url);
-        if (!allowed)
+        var pinned = await BrowserSsrfGuard.ValidateAndResolveAsync(url, _customDnsResolver, allowLoopback, ct).ConfigureAwait(false);
+        if (!pinned.IsAllowed)
         {
-            throw new UnauthorizedAccessException($"Navigation blocked by SSRF guard: {ssrfReason}");
+            throw new UnauthorizedAccessException($"Navigation blocked by DNS-pinned SSRF guard: {pinned.BlockReason}");
         }
 
         await _gate.WaitAsync(ct).ConfigureAwait(false);
@@ -69,22 +130,163 @@ public sealed class PlaywrightBrowserWorker : ISparkBrowserWorker, IDisposable
                 throw new InvalidOperationException("Automated navigation blocked: user takeover is currently active.");
 
             _snapshot.State = SparkBrowserActivityState.Navigating;
-            _snapshot.CurrentActionDescription = $"Navigating to {uri.Host}...";
+            _snapshot.CurrentActionDescription = $"Navigating context '{contextId}' to {pinned.PunycodeHost}...";
 
             var resp = await SendIpcCommandAsync("navigate", new Dictionary<string, object?>
             {
+                ["contextId"] = contextId,
                 ["url"] = url,
-                ["headless"] = Headless,
+                ["headless"] = opts?.Headless ?? Headless,
+                ["allowLoopbackTestExemption"] = allowLoopback,
                 ["screenshot"] = true
             }, ct).ConfigureAwait(false);
 
-            ApplySnapshotResponse(resp, "Navigate", url, uri.Host);
-            return _snapshot;
+            return ApplyAxResponse(resp, contextId, "Navigate", url, pinned.PunycodeHost);
         }
         finally
         {
             _gate.Release();
         }
+    }
+
+    public async Task<BrowserAxSnapshot> ExecuteRefActionAsync(string contextId, BrowserRefAction action, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(contextId);
+        ArgumentNullException.ThrowIfNull(action);
+
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_snapshot.IsUserTakeoverActive)
+                throw new InvalidOperationException("Automated interaction blocked: user takeover is currently active.");
+
+            _snapshot.State = SparkBrowserActivityState.InteractingWithForm;
+            _snapshot.CurrentActionDescription = $"Executing {action.ActionType} on {action.RefId} (epoch {action.ExpectedEpoch})...";
+
+            var resp = await SendIpcCommandAsync("ref_action", new Dictionary<string, object?>
+            {
+                ["contextId"] = contextId,
+                ["actionType"] = action.ActionType,
+                ["refId"] = action.RefId,
+                ["expectedEpoch"] = action.ExpectedEpoch,
+                ["value"] = action.Value
+            }, ct).ConfigureAwait(false);
+
+            return ApplyAxResponse(resp, contextId, $"Ref_{action.ActionType}", _snapshot.ActiveUrl, $"{action.RefId}@epoch{action.ExpectedEpoch}");
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task FillSecretRefAsync(string contextId, string refId, int epoch, string vaultKeyId, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(contextId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(refId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(vaultKeyId);
+
+        var opts = _contextOptions.GetValueOrDefault(contextId);
+        if (!string.IsNullOrWhiteSpace(opts?.AllowedSecretDomain) &&
+            !BrowserSsrfGuard.DomainMatches(_snapshot.ActiveUrl, opts.AllowedSecretDomain))
+        {
+            throw new UnauthorizedAccessException(
+                $"Secret injection blocked: active URL '{_snapshot.ActiveUrl}' does not match allowed domain '{opts.AllowedSecretDomain}'.");
+        }
+
+        var secretValue = _vault.GetApiKey(vaultKeyId);
+        if (string.IsNullOrEmpty(secretValue))
+            throw new InvalidOperationException($"Vault key '{vaultKeyId}' was not found or is empty.");
+
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_snapshot.IsUserTakeoverActive)
+                throw new InvalidOperationException("Secret injection blocked: user takeover is active.");
+
+            var resp = await SendIpcCommandAsync("fill_secret", new Dictionary<string, object?>
+            {
+                ["contextId"] = contextId,
+                ["refId"] = refId,
+                ["expectedEpoch"] = epoch,
+                ["secretValue"] = secretValue
+            }, ct).ConfigureAwait(false);
+
+            // Never record secretValue in action history or audit logs
+            ApplyAxResponse(resp, contextId, "FillSecret", _snapshot.ActiveUrl, $"{refId} <- [REDACTED_VAULT:{vaultKeyId}]");
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<BrowserTakeoverResult> RequestUserTakeoverAsync(string contextId, string reason, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(contextId);
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            _snapshot.IsUserTakeoverActive = true;
+            _snapshot.State = SparkBrowserActivityState.UserTakeover;
+            _snapshot.CurrentActionDescription = $"User takeover active ({reason})";
+            _snapshot.LastActivityAt = DateTimeOffset.UtcNow;
+
+            if (_process != null && !_process.HasExited)
+            {
+                using var resp = await SendIpcCommandAsync("takeover", new Dictionary<string, object?>
+                {
+                    ["contextId"] = contextId,
+                    ["active"] = true
+                }, ct).ConfigureAwait(false);
+            }
+
+            _actionHistory.Add(new SparkBrowserActionRecord
+            {
+                ActionType = "UserTakeoverRequested",
+                TargetUrl = _snapshot.ActiveUrl,
+                SelectorOrDetails = $"{contextId}: {reason}",
+                Success = true
+            });
+
+            return new BrowserTakeoverResult(contextId, true, reason, _snapshot.ActiveUrl);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task CloseContextAsync(string contextId, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(contextId);
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            _contextOptions.TryRemove(contextId, out _);
+            if (_process != null && !_process.HasExited)
+            {
+                using var resp = await SendIpcCommandAsync("close_context", new Dictionary<string, object?>
+                {
+                    ["contextId"] = contextId
+                }, ct).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    // ── Legacy / Single-Context Wrapper APIs ──
+
+    public async Task<SparkBrowserSessionSnapshot> NavigateAsync(string url, CancellationToken ct = default)
+    {
+        if (!_contextOptions.ContainsKey(DefaultContextId))
+            await CreateContextAsync(new BrowserContextOptions(DefaultContextId, Headless, AllowLoopbackTestExemption: _allowLoopbackTestExemption), ct).ConfigureAwait(false);
+
+        await NavigateAndSnapshotAsync(DefaultContextId, url, ct).ConfigureAwait(false);
+        return _snapshot;
     }
 
     public async Task<SparkBrowserSessionSnapshot> FillFieldAsync(
@@ -102,14 +304,22 @@ public sealed class PlaywrightBrowserWorker : ISparkBrowserWorker, IDisposable
             _snapshot.State = SparkBrowserActivityState.InteractingWithForm;
             _snapshot.CurrentActionDescription = $"Filling field '{fieldDescription}'...";
 
-            var resp = await SendIpcCommandAsync("fill", new Dictionary<string, object?>
+            var targetCtx = string.IsNullOrWhiteSpace(_snapshot.ActiveContextId) ? DefaultContextId : _snapshot.ActiveContextId;
+            var isCssSelector = fieldDescription.StartsWith('#') || fieldDescription.StartsWith('.') || fieldDescription.StartsWith('[');
+            var fillParams = new Dictionary<string, object?>
             {
-                ["field"] = fieldDescription,
+                ["contextId"] = targetCtx,
                 ["value"] = value
-            }, ct).ConfigureAwait(false);
+            };
+            if (isCssSelector)
+                fillParams["selector"] = fieldDescription;
+            else
+                fillParams["field"] = fieldDescription;
+
+            var resp = await SendIpcCommandAsync("fill", fillParams, ct).ConfigureAwait(false);
 
             var loggedDetails = isSensitive ? "[REDACTED_SECRET]" : value;
-            ApplySnapshotResponse(resp, "FillField", _snapshot.ActiveUrl, $"{fieldDescription}: {loggedDetails}");
+            ApplyAxResponse(resp, targetCtx, "FillField", _snapshot.ActiveUrl, $"{fieldDescription}: {loggedDetails}");
             return _snapshot;
         }
         finally
@@ -129,12 +339,13 @@ public sealed class PlaywrightBrowserWorker : ISparkBrowserWorker, IDisposable
             _snapshot.State = SparkBrowserActivityState.InteractingWithForm;
             _snapshot.CurrentActionDescription = $"Clicking '{selectorOrText}'...";
 
+            var targetCtx = string.IsNullOrWhiteSpace(_snapshot.ActiveContextId) ? DefaultContextId : _snapshot.ActiveContextId;
             var param = bySelector
-                ? new Dictionary<string, object?> { ["selector"] = selectorOrText }
-                : new Dictionary<string, object?> { ["text"] = selectorOrText };
+                ? new Dictionary<string, object?> { ["contextId"] = targetCtx, ["selector"] = selectorOrText }
+                : new Dictionary<string, object?> { ["contextId"] = targetCtx, ["text"] = selectorOrText };
 
             var resp = await SendIpcCommandAsync("click", param, ct).ConfigureAwait(false);
-            ApplySnapshotResponse(resp, "Click", _snapshot.ActiveUrl, selectorOrText);
+            ApplyAxResponse(resp, targetCtx, "Click", _snapshot.ActiveUrl, selectorOrText);
             return _snapshot;
         }
         finally
@@ -151,11 +362,11 @@ public sealed class PlaywrightBrowserWorker : ISparkBrowserWorker, IDisposable
             if (_process == null || _process.HasExited)
                 return _snapshot;
 
-            var resp = await SendIpcCommandAsync("snapshot", new Dictionary<string, object?>(), ct).ConfigureAwait(false);
-            if (resp.RootElement.TryGetProperty("success", out var ok) && ok.GetBoolean())
+            var resp = await SendIpcCommandAsync("snapshot_ax", new Dictionary<string, object?>
             {
-                ApplySnapshotFields(resp.RootElement);
-            }
+                ["contextId"] = _snapshot.ActiveContextId
+            }, ct).ConfigureAwait(false);
+            ApplyAxResponse(resp, _snapshot.ActiveContextId, "Snapshot", _snapshot.ActiveUrl, "AX snapshot", throwOnFailure: false);
             return _snapshot;
         }
         finally
@@ -166,27 +377,8 @@ public sealed class PlaywrightBrowserWorker : ISparkBrowserWorker, IDisposable
 
     public async Task<SparkBrowserSessionSnapshot> InitiateUserTakeoverAsync(CancellationToken ct = default)
     {
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
-        try
-        {
-            _snapshot.IsUserTakeoverActive = true;
-            _snapshot.State = SparkBrowserActivityState.UserTakeover;
-            _snapshot.CurrentActionDescription = "User takeover active: manual user interaction in progress.";
-            _snapshot.LastActivityAt = DateTimeOffset.UtcNow;
-
-            _actionHistory.Add(new SparkBrowserActionRecord
-            {
-                ActionType = "UserTakeoverInitiated",
-                TargetUrl = _snapshot.ActiveUrl,
-                SelectorOrDetails = "User assumed control of browser session",
-                Success = true
-            });
-            return _snapshot;
-        }
-        finally
-        {
-            _gate.Release();
-        }
+        await RequestUserTakeoverAsync(_snapshot.ActiveContextId, "Manual operator takeover", ct).ConfigureAwait(false);
+        return _snapshot;
     }
 
     public async Task<SparkBrowserSessionSnapshot> ReleaseUserTakeoverAsync(CancellationToken ct = default)
@@ -198,6 +390,15 @@ public sealed class PlaywrightBrowserWorker : ISparkBrowserWorker, IDisposable
             _snapshot.State = SparkBrowserActivityState.Idle;
             _snapshot.CurrentActionDescription = "User released takeover: agent automation resumed.";
             _snapshot.LastActivityAt = DateTimeOffset.UtcNow;
+
+            if (_process != null && !_process.HasExited)
+            {
+                using var resp = await SendIpcCommandAsync("takeover", new Dictionary<string, object?>
+                {
+                    ["contextId"] = _snapshot.ActiveContextId,
+                    ["active"] = false
+                }, ct).ConfigureAwait(false);
+            }
 
             _actionHistory.Add(new SparkBrowserActionRecord
             {
@@ -253,15 +454,18 @@ public sealed class PlaywrightBrowserWorker : ISparkBrowserWorker, IDisposable
             {
                 try
                 {
-                    await SendIpcCommandAsync("close", new Dictionary<string, object?>(), ct).ConfigureAwait(false);
+                    using var _ = await SendIpcCommandAsync("close", new Dictionary<string, object?>(), ct).ConfigureAwait(false);
                 }
                 catch { }
                 try { _process.Kill(entireProcessTree: true); } catch { }
             }
             _process?.Dispose();
             _process = null;
+            _jobObject?.Dispose();
+            _jobObject = null;
             _stdin = null;
             _stdout = null;
+            _contextOptions.Clear();
             _snapshot.State = SparkBrowserActivityState.Closed;
             _snapshot.CurrentActionDescription = "Browser session closed.";
         }
@@ -295,8 +499,11 @@ public sealed class PlaywrightBrowserWorker : ISparkBrowserWorker, IDisposable
             StandardErrorEncoding = Encoding.UTF8
         };
 
+        _jobObject ??= new WindowsJobObject();
         _process = new Process { StartInfo = psi };
         _process.Start();
+        _jobObject.AssignProcess(_process);
+
         _stdin = _process.StandardInput;
         _stdout = _process.StandardOutput;
     }
@@ -311,17 +518,25 @@ public sealed class PlaywrightBrowserWorker : ISparkBrowserWorker, IDisposable
 
         var respLine = await _stdout!.ReadLineAsync(ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(respLine))
-            throw new InvalidOperationException("Browser worker returned empty response or exited unexpectedly.");
+            throw new InvalidOperationException("Playwright browser worker returned empty response or exited unexpectedly.");
 
         return JsonDocument.Parse(respLine);
     }
 
-    private void ApplySnapshotResponse(JsonDocument doc, string actionType, string targetUrl, string details)
+    private BrowserAxSnapshot ApplyAxResponse(
+        JsonDocument doc,
+        string contextId,
+        string actionType,
+        string targetUrl,
+        string details,
+        bool throwOnFailure = true)
     {
         using (doc)
         {
             var root = doc.RootElement;
             bool ok = root.TryGetProperty("success", out var sProp) && sProp.GetBoolean();
+            var parsedSnap = ParseAxSnapshotElement(root, contextId);
+
             if (!ok)
             {
                 var err = root.TryGetProperty("error", out var eProp) ? eProp.GetString() : "Browser action failed.";
@@ -334,43 +549,135 @@ public sealed class PlaywrightBrowserWorker : ISparkBrowserWorker, IDisposable
                 });
                 _snapshot.State = SparkBrowserActivityState.Idle;
                 _snapshot.CurrentActionDescription = $"Error: {err}";
-                throw new InvalidOperationException(err);
+
+                if (root.TryGetProperty("stale", out var staleProp) && staleProp.GetBoolean())
+                {
+                    int exp = root.TryGetProperty("expectedEpoch", out var expEl) ? expEl.GetInt32() : -1;
+                    int act = root.TryGetProperty("actualEpoch", out var actEl) ? actEl.GetInt32() : parsedSnap.Epoch;
+                    if (parsedSnap.Epoch > 0) ApplyParsedSnapshotToSessionState(parsedSnap);
+                    throw new StaleElementRefException(err ?? "Stale element ref.", exp, act, parsedSnap);
+                }
+
+                if (throwOnFailure)
+                    throw new InvalidOperationException(err);
+                return parsedSnap;
             }
 
-            ApplySnapshotFields(root);
+            ApplyParsedSnapshotToSessionState(parsedSnap);
+            if (root.TryGetProperty("snapshot", out var snapEl) &&
+                snapEl.TryGetProperty("textPreview", out var txtEl) &&
+                txtEl.ValueKind == JsonValueKind.String)
+            {
+                LastTextPreview = txtEl.GetString();
+            }
+
             _actionHistory.Add(new SparkBrowserActionRecord
             {
                 ActionType = actionType,
-                TargetUrl = _snapshot.ActiveUrl,
+                TargetUrl = parsedSnap.Url,
                 SelectorOrDetails = details,
                 Success = true
             });
+
             _snapshot.State = SparkBrowserActivityState.Idle;
-            _snapshot.CurrentActionDescription = $"Loaded {_snapshot.PageTitle} ({_snapshot.ActiveUrl})";
+            _snapshot.CurrentActionDescription = $"Loaded {parsedSnap.Title} ({parsedSnap.Url})";
+            return parsedSnap;
         }
     }
 
-    private void ApplySnapshotFields(JsonElement root)
+    private void ApplyParsedSnapshotToSessionState(BrowserAxSnapshot ax)
     {
-        if (!root.TryGetProperty("snapshot", out var snap)) return;
-        if (snap.TryGetProperty("url", out var urlEl) && urlEl.ValueKind == JsonValueKind.String)
+        _snapshot.ActiveContextId = ax.ContextId;
+        _snapshot.DomSnapshotEpoch = ax.Epoch;
+        _snapshot.ActiveUrl = ax.Url;
+        _snapshot.PageTitle = ax.Title;
+        _snapshot.AxRefs = ax.Refs;
+        _snapshot.CompactMarkdownTree = ax.CompactMarkdownTree;
+
+        if (!string.IsNullOrWhiteSpace(ax.Url) &&
+            (_snapshot.NavigationHistory.Count == 0 || !string.Equals(_snapshot.NavigationHistory[^1], ax.Url, StringComparison.Ordinal)))
         {
-            var u = urlEl.GetString() ?? _snapshot.ActiveUrl;
-            _snapshot.ActiveUrl = u;
-            if (_snapshot.NavigationHistory.Count == 0 || !string.Equals(_snapshot.NavigationHistory[^1], u, StringComparison.Ordinal))
-                _snapshot.NavigationHistory.Add(u);
+            _snapshot.NavigationHistory.Add(ax.Url);
         }
-        if (snap.TryGetProperty("title", out var titleEl) && titleEl.ValueKind == JsonValueKind.String)
-            _snapshot.PageTitle = titleEl.GetString() ?? _snapshot.PageTitle;
-        if (snap.TryGetProperty("textPreview", out var txtEl) && txtEl.ValueKind == JsonValueKind.String)
-            LastTextPreview = txtEl.GetString();
-        if (snap.TryGetProperty("screenshotBase64", out var shotEl) && shotEl.ValueKind == JsonValueKind.String)
-            _snapshot.LatestScreenshotBase64 = shotEl.GetString();
+
+        if (ax.ThumbnailPng != null && ax.ThumbnailPng.Length > 0)
+        {
+            var b64 = Convert.ToBase64String(ax.ThumbnailPng);
+            _snapshot.LatestScreenshotBase64 = b64;
+            _snapshot.ScreenshotRing.Add(b64);
+            PruneScreenshotRing(_snapshot.ScreenshotRing);
+        }
+
         _snapshot.LastActivityAt = DateTimeOffset.UtcNow;
+    }
+
+    internal static void PruneScreenshotRing(List<string> images)
+    {
+        if (images.Count >= PruneImagesAt)
+        {
+            int removeCount = images.Count - KeepImageResults;
+            if (removeCount > 0)
+                images.RemoveRange(0, removeCount);
+        }
+    }
+
+    private static BrowserAxSnapshot ParseAxSnapshotElement(JsonElement root, string fallbackContextId)
+    {
+        if (!root.TryGetProperty("snapshot", out var snap))
+        {
+            return new BrowserAxSnapshot(fallbackContextId, 0, "about:blank", "New Tab", Array.Empty<AxNodeRef>(), string.Empty);
+        }
+
+        var ctxId = snap.TryGetProperty("contextId", out var cEl) && cEl.ValueKind == JsonValueKind.String ? cEl.GetString() ?? fallbackContextId : fallbackContextId;
+        var epoch = snap.TryGetProperty("epoch", out var eEl) && eEl.ValueKind == JsonValueKind.Number ? eEl.GetInt32() : 0;
+        var url = snap.TryGetProperty("url", out var uEl) && uEl.ValueKind == JsonValueKind.String ? uEl.GetString() ?? "about:blank" : "about:blank";
+        var title = snap.TryGetProperty("title", out var tEl) && tEl.ValueKind == JsonValueKind.String ? tEl.GetString() ?? "" : "";
+        var md = snap.TryGetProperty("compactMarkdownTree", out var mEl) && mEl.ValueKind == JsonValueKind.String ? mEl.GetString() ?? "" : "";
+
+        byte[]? pngBytes = null;
+        if (snap.TryGetProperty("screenshotBase64", out var sEl) && sEl.ValueKind == JsonValueKind.String)
+        {
+            var b64 = sEl.GetString();
+            if (!string.IsNullOrEmpty(b64))
+            {
+                try { pngBytes = Convert.FromBase64String(b64); } catch { }
+            }
+        }
+
+        var refs = new List<AxNodeRef>();
+        if (snap.TryGetProperty("axRefs", out var rArr) && rArr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var r in rArr.EnumerateArray())
+            {
+                refs.Add(new AxNodeRef(
+                    RefId: r.TryGetProperty("refId", out var rid) ? rid.GetString() ?? "" : "",
+                    Role: r.TryGetProperty("role", out var rl) ? rl.GetString() ?? "" : "",
+                    Name: r.TryGetProperty("name", out var nm) ? nm.GetString() ?? "" : "",
+                    Value: r.TryGetProperty("value", out var vl) && vl.ValueKind == JsonValueKind.String ? vl.GetString() : null,
+                    SelectorHint: r.TryGetProperty("selectorHint", out var sh) && sh.ValueKind == JsonValueKind.String ? sh.GetString() : null,
+                    IsPassword: r.TryGetProperty("isPassword", out var pw) && pw.ValueKind == JsonValueKind.True,
+                    X: r.TryGetProperty("x", out var xv) && xv.ValueKind == JsonValueKind.Number ? xv.GetDouble() : 0,
+                    Y: r.TryGetProperty("y", out var yv) && yv.ValueKind == JsonValueKind.Number ? yv.GetDouble() : 0,
+                    Width: r.TryGetProperty("width", out var wv) && wv.ValueKind == JsonValueKind.Number ? wv.GetDouble() : 0,
+                    Height: r.TryGetProperty("height", out var hv) && hv.ValueKind == JsonValueKind.Number ? hv.GetDouble() : 0));
+            }
+        }
+
+        return new BrowserAxSnapshot(ctxId, epoch, url, title, refs, md, pngBytes);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        await CloseAsync(CancellationToken.None).ConfigureAwait(false);
+        _gate.Dispose();
     }
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
         try { CloseAsync(CancellationToken.None).GetAwaiter().GetResult(); } catch { }
         _gate.Dispose();
     }

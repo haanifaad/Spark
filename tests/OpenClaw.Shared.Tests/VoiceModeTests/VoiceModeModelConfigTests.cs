@@ -54,7 +54,7 @@ public class VoiceModeModelConfigTests : IDisposable
 
         Assert.Equal("Google", config.Hearing.Provider);
         Assert.Equal("Google", config.Thinking.Provider);
-        Assert.Equal("EdgeTTS", config.Speaking.Provider);
+        Assert.Equal("Kokoro", config.Speaking.Provider);
         Assert.Equal("Google", config.Background.Provider);
         Assert.Equal("Anthropic", config.Coding.Provider);
     }
@@ -134,11 +134,16 @@ public class VoiceModeModelConfigTests : IDisposable
     [Fact]
     public async Task TestConnectionAsync_ValidatesProvidersAccurately()
     {
-        // 1. EdgeTTS requires no cloud API key
+        // 1. Kokoro requires no cloud API key; EdgeTTS is rejected for LGPL-3.0 exclusion
+        var kokoroSpeaking = new VoiceModelCapabilityConfig(VoiceCapabilityKind.Speaking, "Kokoro", "kokoro-82m");
+        var kokoroResult = await _configService.TestConnectionAsync(VoiceCapabilityKind.Speaking, kokoroSpeaking);
+        Assert.True(kokoroResult.Success);
+        Assert.Contains("Kokoro", kokoroResult.Message);
+
         var edgeSpeaking = new VoiceModelCapabilityConfig(VoiceCapabilityKind.Speaking, "EdgeTTS", "edge-tts-neural");
         var edgeResult = await _configService.TestConnectionAsync(VoiceCapabilityKind.Speaking, edgeSpeaking);
-        Assert.True(edgeResult.Success);
-        Assert.Contains("EdgeTTS", edgeResult.Message);
+        Assert.False(edgeResult.Success);
+        Assert.Contains("LGPL-3.0", edgeResult.Message);
 
         // 2. Local Whisper requires no cloud API key
         var localHearing = new VoiceModelCapabilityConfig(VoiceCapabilityKind.Hearing, "Local", "faster-whisper-medium");

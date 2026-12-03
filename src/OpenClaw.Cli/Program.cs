@@ -89,10 +89,9 @@ internal static class Program
                 logger,
                 identityPath: options.IdentityDataPath);
         }
-        catch (DeviceIdentityLoadException ex)
+        catch (DeviceIdentityLoadException)
         {
             Console.Error.WriteLine(DeviceIdentityLoadException.RecoveryMessage);
-            Console.Error.WriteLine($"[Detail] {ex}");
             return 1;
         }
 

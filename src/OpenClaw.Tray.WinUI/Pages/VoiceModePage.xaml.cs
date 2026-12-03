@@ -7,6 +7,8 @@ using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using OpenClaw.Shared;
+using OpenClaw.Shared.Audio.Voice;
 using OpenClaw.Shared.VoiceMode;
 using OpenClawTray.Helpers;
 using OpenClawTray.Presentation;
@@ -19,38 +21,64 @@ public sealed partial class VoiceModePage : Page, INavigationAware
     private static App CurrentApp => (App)Microsoft.UI.Xaml.Application.Current!;
     private readonly IVoiceModeDivisionService _voiceService;
     private readonly TextToSpeechService _ttsService;
+    private readonly IVoiceSessionCoordinator? _coordinator;
     private CancellationTokenSource? _speakingCts;
     private VoiceService? _nativeVoiceService;
     private bool _isMicActive = true;
     private bool _isReasoningActive = false;
     private bool _isInitializingControls = true;
     private bool _isWebViewReady = false;
+    private bool _hasLoadedOnce = false;
+    private bool _nativeVoiceHooked = false;
     public bool IsReasoningActive => _isReasoningActive;
 
     public VoiceModePage()
     {
         _voiceService = CurrentApp.Services?.GetService(typeof(IVoiceModeDivisionService)) as IVoiceModeDivisionService
             ?? new VoiceModeDivisionService(CurrentApp.DivisionManager);
-        _ttsService = new TextToSpeechService(new AppLogger(), CurrentApp.Settings);
+        _ttsService = CurrentApp.Services?.GetService(typeof(TextToSpeechService)) as TextToSpeechService
+            ?? new TextToSpeechService(new AppLogger(), CurrentApp.Settings);
+        _coordinator = CurrentApp.Services?.GetService(typeof(IVoiceSessionCoordinator)) as IVoiceSessionCoordinator;
 
-        _voiceService.LogMessageAppended += (s, msg) => AppendLog(msg);
-        _voiceService.OutputReceived += (s, msg) => HandleRuntimeOutput(msg);
-        _voiceService.ErrorReceived += (s, msg) => AppendLog($"[STDERR] {msg}");
+        _voiceService.LogMessageAppended += OnVoiceServiceLogAppended;
+        _voiceService.OutputReceived += OnVoiceServiceOutputReceived;
+        _voiceService.ErrorReceived += OnVoiceServiceErrorReceived;
 
         InitializeComponent();
+        NavigationCacheMode = Microsoft.UI.Xaml.Navigation.NavigationCacheMode.Required;
 
         Loaded += OnLoaded;
     }
 
-    private async void OnLoaded(object sender, RoutedEventArgs e)
+    private void OnVoiceServiceLogAppended(object? sender, string msg) => AppendLog(msg);
+    private void OnVoiceServiceOutputReceived(object? sender, string msg) => HandleRuntimeOutput(msg);
+    private void OnVoiceServiceErrorReceived(object? sender, string msg) => AppendLog($"[STDERR] {msg}");
+
+    private void OnLoaded(object sender, RoutedEventArgs e) =>
+        AsyncEventHandlerGuard.Run(OnLoadedAsync, operationName: nameof(OnLoaded), onError: ex => AppendLog($"[VoiceMode Load Error] {ex.Message}"));
+
+    private async Task OnLoadedAsync()
     {
+        if (_hasLoadedOnce)
+        {
+            if (_isWebViewReady && VisualizerWebView?.CoreWebView2 != null)
+            {
+                try { _ = VisualizerWebView.CoreWebView2.ExecuteScriptAsync("window.setVisualizerPaused && window.setVisualizerPaused(false);"); } catch { }
+            }
+            return;
+        }
+        _hasLoadedOnce = true;
+
         AppendLog("[SPARK Voice Mode] Initializing division environment...");
         try
         {
-            // Initialize embedded live 60 FPS visualizer
+            // Initialize embedded live 60 FPS visualizer once
             try
             {
-                await VisualizerWebView.EnsureCoreWebView2Async();
+                if (VisualizerWebView.CoreWebView2 == null)
+                {
+                    await VisualizerWebView.EnsureCoreWebView2Async();
+                }
                 _isWebViewReady = true;
                 var initMode = !string.IsNullOrEmpty(_voiceService.CurrentVisualMode) ? _voiceService.CurrentVisualMode : "standard";
                 VisualizerWebView.NavigateToString(SparkVisualizerHtml.GetHtml(initMode));
@@ -63,62 +91,17 @@ public sealed partial class VoiceModePage : Page, INavigationAware
             await _voiceService.EnsureRuntimeStartedAsync();
             AppendLog("[SPARK Voice Mode] Runtime connected. Division capability guard active.");
 
-            // Initialize and wire real native microphone and Whisper STT pipeline
+            // Initialize and wire real native microphone and Whisper STT pipeline once
             try
             {
-                _nativeVoiceService = CurrentApp.VoiceServiceInstance ?? new VoiceService(new AppLogger(), CurrentApp.Settings);
-                _nativeVoiceService.AudioLevelChanged += level =>
+                _nativeVoiceService ??= CurrentApp.VoiceServiceInstance ?? new VoiceService(new AppLogger(), CurrentApp.Settings);
+                if (!_nativeVoiceHooked)
                 {
-                    DispatcherQueue.TryEnqueue(() =>
-                    {
-                        if (_isMicActive)
-                        {
-                            VoiceLevelBar.Value = Math.Clamp(level * 100f, 0f, 100f);
-                        }
-                    });
-                };
-                _nativeVoiceService.TranscriptionReceived += text =>
-                {
-                    DispatcherQueue.TryEnqueue(async () =>
-                    {
-                        if (!string.IsNullOrWhiteSpace(text) && _isMicActive)
-                        {
-                            // Barge-in: interrupt any active playback immediately
-                            _speakingCts?.Cancel();
-                            _ttsService.StopSpeaking();
-
-                            AppendLog($"[Real Microphone STT] \"{text}\"");
-                            LiveStateTitleText.Text = "THINKING...";
-                            LiveSubtitleText.Text = $"User: \"{text}\"";
-
-                            if (_isWebViewReady && VisualizerWebView?.CoreWebView2 != null)
-                            {
-                                try { await VisualizerWebView.CoreWebView2.ExecuteScriptAsync("window.setVoiceState('THINKING');"); } catch { }
-                            }
-
-                            var res = await _voiceService.VoiceInteractAsync(text);
-                            var reply = res.Result ?? (res.Success ? "Operational action completed." : "Could not complete operation.");
-                            AppendLog($"[Response] {reply}");
-
-                            _ = PlayVoiceResponseAsync(reply);
-                        }
-                    });
-                };
-                _nativeVoiceService.SpeakingChanged += isSpeaking =>
-                {
-                    DispatcherQueue.TryEnqueue(() =>
-                    {
-                        if (isSpeaking)
-                        {
-                            LiveStateTitleText.Text = "SPEAKING...";
-                        }
-                        else if (_isMicActive)
-                        {
-                            LiveStateTitleText.Text = "LISTENING...";
-                            LiveSubtitleText.Text = "I'm listening, Sir...";
-                        }
-                    });
-                };
+                    _nativeVoiceHooked = true;
+                    _nativeVoiceService.AudioLevelChanged += OnNativeAudioLevelChanged;
+                    _nativeVoiceService.TranscriptionReceived += OnNativeTranscriptionReceived;
+                    _nativeVoiceService.SpeakingChanged += OnNativeSpeakingChanged;
+                }
                 AppendLog("[Audio Pipeline] Native microphone capture & Whisper STT pipeline connected.");
             }
             catch (Exception ex)
@@ -258,7 +241,10 @@ public sealed partial class VoiceModePage : Page, INavigationAware
     }
 
     // ── Visual Experience & Model Switcher ──────────────────────────────────
-    private async void OnVisualModeSelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void OnVisualModeSelectionChanged(object sender, SelectionChangedEventArgs e) =>
+        AsyncEventHandlerGuard.Run(ApplyVisualModeAsync, operationName: nameof(OnVisualModeSelectionChanged));
+
+    private async Task ApplyVisualModeAsync()
     {
         if (_isInitializingControls || _voiceService == null || VisualModeCombo == null) return;
         if (VisualModeCombo.SelectedItem is ComboBoxItem item && item.Tag is string tag)
@@ -290,7 +276,10 @@ public sealed partial class VoiceModePage : Page, INavigationAware
         }
     }
 
-    private async void OnModelSelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void OnModelSelectionChanged(object sender, SelectionChangedEventArgs e) =>
+        AsyncEventHandlerGuard.Run(ApplyModelSelectionAsync, operationName: nameof(OnModelSelectionChanged));
+
+    private async Task ApplyModelSelectionAsync()
     {
         if (_isInitializingControls || _voiceService == null || ModelCombo == null) return;
         if (ModelCombo.SelectedItem is ComboBoxItem item && item.Tag is string tag)
@@ -308,7 +297,10 @@ public sealed partial class VoiceModePage : Page, INavigationAware
         VisualModeCombo.SelectedIndex = nextIndex;
     }
 
-    private async void OnLaunchAdaptiveUiClicked(object sender, RoutedEventArgs e)
+    private void OnLaunchAdaptiveUiClicked(object sender, RoutedEventArgs e) =>
+        AsyncEventHandlerGuard.Run(LaunchAdaptiveUiAsync, operationName: nameof(OnLaunchAdaptiveUiClicked));
+
+    private async Task LaunchAdaptiveUiAsync()
     {
         AppendLog("[Action] Launching SPARK Voice Mode Desktop Hologram...");
         try
@@ -322,7 +314,10 @@ public sealed partial class VoiceModePage : Page, INavigationAware
         }
     }
 
-    private async void OnMicToggleClicked(object sender, RoutedEventArgs e)
+    private void OnMicToggleClicked(object sender, RoutedEventArgs e) =>
+        AsyncEventHandlerGuard.Run(ToggleMicAsync, operationName: nameof(OnMicToggleClicked));
+
+    private async Task ToggleMicAsync()
     {
         _isMicActive = !_isMicActive;
         MicStatusText.Text = _isMicActive ? "Mic: Ready" : "Mic: Muted";
@@ -355,14 +350,18 @@ public sealed partial class VoiceModePage : Page, INavigationAware
     }
 
     // ── Group 1: Voice Intelligence ─────────────────────────────────────────
-    private async void OnTestPingClicked(object sender, RoutedEventArgs e)
-    {
-        AppendLog("[Group 1 - Voice] Sending ping to runtime...");
-        var res = await _voiceService.SendCommandAsync("ping");
-        AppendLog($"[Group 1 - Voice] Result: success={res.Success}, output={res.Result ?? res.Error}");
-    }
+    private void OnTestPingClicked(object sender, RoutedEventArgs e) =>
+        AsyncEventHandlerGuard.Run(async () =>
+        {
+            AppendLog("[Group 1 - Voice] Sending ping to runtime...");
+            var res = await _voiceService.SendCommandAsync("ping");
+            AppendLog($"[Group 1 - Voice] Result: success={res.Success}, output={res.Result ?? res.Error}");
+        }, operationName: nameof(OnTestPingClicked), onError: ex => AppendLog($"[Error] {ex.Message}"));
 
-    private async void OnInterruptVoiceClicked(object sender, RoutedEventArgs e)
+    private void OnInterruptVoiceClicked(object sender, RoutedEventArgs e) =>
+        AsyncEventHandlerGuard.Run(InterruptVoiceUiAsync, operationName: nameof(OnInterruptVoiceClicked), onError: ex => AppendLog($"[Error] {ex.Message}"));
+
+    private async Task InterruptVoiceUiAsync()
     {
         AppendLog("[Voice Engine] Requesting speech and processing cancellation...");
         _speakingCts?.Cancel();
@@ -387,66 +386,77 @@ public sealed partial class VoiceModePage : Page, INavigationAware
     }
 
     // ── Group 2: Visual Awareness ───────────────────────────────────────────
-    private async void OnScreenCaptureClicked(object sender, RoutedEventArgs e)
-    {
-        AppendLog("[Group 2 - Visual] Capturing screen context...");
-        var res = await _voiceService.ScreenCaptureAsync();
-        AppendLog($"[Group 2 - Visual] Screen capture: success={res.Success}, output={res.Result ?? res.RawJson ?? res.Error}");
-    }
+    private void OnScreenCaptureClicked(object sender, RoutedEventArgs e) =>
+        AsyncEventHandlerGuard.Run(async () =>
+        {
+            AppendLog("[Group 2 - Visual] Capturing screen context...");
+            var res = await _voiceService.ScreenCaptureAsync();
+            AppendLog($"[Group 2 - Visual] Screen capture: success={res.Success}, output={res.Result ?? res.RawJson ?? res.Error}");
+        }, operationName: nameof(OnScreenCaptureClicked), onError: ex => AppendLog($"[Error] {ex.Message}"));
 
-    private async void OnVisualQAClicked(object sender, RoutedEventArgs e)
-    {
-        AppendLog("[Group 2 - Visual] Querying vision module...");
-        var res = await _voiceService.VisualQuestionAnsweringAsync("What is currently visible on the screen?");
-        AppendLog($"[Group 2 - Visual] VQA response: success={res.Success}, output={res.Result ?? res.Error}");
-    }
+    private void OnVisualQAClicked(object sender, RoutedEventArgs e) =>
+        AsyncEventHandlerGuard.Run(async () =>
+        {
+            AppendLog("[Group 2 - Visual] Querying vision module...");
+            var res = await _voiceService.VisualQuestionAnsweringAsync("What is currently visible on the screen?");
+            AppendLog($"[Group 2 - Visual] VQA response: success={res.Success}, output={res.Result ?? res.Error}");
+        }, operationName: nameof(OnVisualQAClicked), onError: ex => AppendLog($"[Error] {ex.Message}"));
 
     // ── Group 3: Computer Control ───────────────────────────────────────────
-    private async void OnScreenshotClicked(object sender, RoutedEventArgs e)
-    {
-        AppendLog("[Group 3 - Computer] Taking desktop screenshot...");
-        var res = await _voiceService.ExecuteComputerSettingAsync("screenshot");
-        AppendLog($"[Group 3 - Computer] Screenshot result: success={res.Success}, output={res.Result ?? res.Error}");
-    }
+    private void OnScreenshotClicked(object sender, RoutedEventArgs e) =>
+        AsyncEventHandlerGuard.Run(async () =>
+        {
+            AppendLog("[Group 3 - Computer] Taking desktop screenshot...");
+            var res = await _voiceService.ExecuteComputerSettingAsync("screenshot");
+            AppendLog($"[Group 3 - Computer] Screenshot result: success={res.Success}, output={res.Result ?? res.Error}");
+        }, operationName: nameof(OnScreenshotClicked), onError: ex => AppendLog($"[Error] {ex.Message}"));
 
-    private async void OnBrowserOpenClicked(object sender, RoutedEventArgs e)
-    {
-        AppendLog("[Group 3 - Computer] Automating browser navigation to https://google.com...");
-        var res = await _voiceService.BrowserControlAsync("go_to", new() { ["url"] = "https://google.com" });
-        AppendLog($"[Group 3 - Computer] Browser result: success={res.Success}, output={res.Result ?? res.Error}");
-    }
+    private void OnBrowserOpenClicked(object sender, RoutedEventArgs e) =>
+        AsyncEventHandlerGuard.Run(async () =>
+        {
+            AppendLog("[Group 3 - Computer] Automating browser navigation to https://google.com...");
+            var res = await _voiceService.BrowserControlAsync("go_to", new() { ["url"] = "https://google.com" });
+            AppendLog($"[Group 3 - Computer] Browser result: success={res.Success}, output={res.Result ?? res.Error}");
+        }, operationName: nameof(OnBrowserOpenClicked), onError: ex => AppendLog($"[Error] {ex.Message}"));
 
-    private async void OnBrowserCloseClicked(object sender, RoutedEventArgs e)
-    {
-        AppendLog("[Group 3 - Computer] Closing automated browser...");
-        var res = await _voiceService.BrowserControlAsync("close");
-        AppendLog($"[Group 3 - Computer] Browser result: success={res.Success}, output={res.Result ?? res.Error}");
-    }
+    private void OnBrowserCloseClicked(object sender, RoutedEventArgs e) =>
+        AsyncEventHandlerGuard.Run(async () =>
+        {
+            AppendLog("[Group 3 - Computer] Closing automated browser...");
+            var res = await _voiceService.BrowserControlAsync("close");
+            AppendLog($"[Group 3 - Computer] Browser result: success={res.Success}, output={res.Result ?? res.Error}");
+        }, operationName: nameof(OnBrowserCloseClicked), onError: ex => AppendLog($"[Error] {ex.Message}"));
 
-    private async void OnLaunchAppClicked(object sender, RoutedEventArgs e)
-    {
-        AppendLog("[Group 3 - Computer] Launching application 'calc'...");
-        var res = await _voiceService.OpenApplicationAsync("calc");
-        AppendLog($"[Group 3 - Computer] Open app result: success={res.Success}, output={res.Result ?? res.Error}");
-    }
+    private void OnLaunchAppClicked(object sender, RoutedEventArgs e) =>
+        AsyncEventHandlerGuard.Run(async () =>
+        {
+            AppendLog("[Group 3 - Computer] Launching application 'calc'...");
+            var res = await _voiceService.OpenApplicationAsync("calc");
+            AppendLog($"[Group 3 - Computer] Open app result: success={res.Success}, output={res.Result ?? res.Error}");
+        }, operationName: nameof(OnLaunchAppClicked), onError: ex => AppendLog($"[Error] {ex.Message}"));
 
     // ── Group 4 & 5: Autonomous Tasks & Memory ──────────────────────────────
-    private async void OnLoadMemoryClicked(object sender, RoutedEventArgs e)
-    {
-        AppendLog("[Group 5 - Memory] Retrieving persistent memory stores...");
-        var res = await _voiceService.LoadMemoryAsync();
-        AppendLog($"[Group 5 - Memory] Memory store loaded: success={res.Success}, json={res.RawJson}");
-    }
+    private void OnLoadMemoryClicked(object sender, RoutedEventArgs e) =>
+        AsyncEventHandlerGuard.Run(async () =>
+        {
+            AppendLog("[Group 5 - Memory] Retrieving persistent memory stores...");
+            var res = await _voiceService.LoadMemoryAsync();
+            AppendLog($"[Group 5 - Memory] Memory store loaded: success={res.Success}, json={res.RawJson}");
+        }, operationName: nameof(OnLoadMemoryClicked), onError: ex => AppendLog($"[Error] {ex.Message}"));
 
-    private async void OnSubmitTaskClicked(object sender, RoutedEventArgs e)
-    {
-        AppendLog("[Group 4 - Tasks] Submitting autonomous multi-step task...");
-        var res = await _voiceService.SubmitAutonomousTaskAsync("Research current system status and report.");
-        AppendLog($"[Group 4 - Tasks] Task submitted: success={res.Success}, output={res.RawJson ?? res.Error}");
-    }
+    private void OnSubmitTaskClicked(object sender, RoutedEventArgs e) =>
+        AsyncEventHandlerGuard.Run(async () =>
+        {
+            AppendLog("[Group 4 - Tasks] Submitting autonomous multi-step task...");
+            var res = await _voiceService.SubmitAutonomousTaskAsync("Research current system status and report.");
+            AppendLog($"[Group 4 - Tasks] Task submitted: success={res.Success}, output={res.RawJson ?? res.Error}");
+        }, operationName: nameof(OnSubmitTaskClicked), onError: ex => AppendLog($"[Error] {ex.Message}"));
 
     // ── Group 6: File Intelligence ──────────────────────────────────────────
-    private async void OnChooseFileClicked(object sender, RoutedEventArgs e)
+    private void OnChooseFileClicked(object sender, RoutedEventArgs e) =>
+        AsyncEventHandlerGuard.Run(ChooseAndProcessFileAsync, operationName: nameof(OnChooseFileClicked));
+
+    private async Task ChooseAndProcessFileAsync()
     {
         try
         {
@@ -469,7 +479,10 @@ public sealed partial class VoiceModePage : Page, INavigationAware
         LogOutputTextBox.Text = string.Empty;
     }
 
-    private async void OnSendCommandClicked(object sender, RoutedEventArgs e)
+    private void OnSendCommandClicked(object sender, RoutedEventArgs e) =>
+        AsyncEventHandlerGuard.Run(SendCommandAsync, operationName: nameof(OnSendCommandClicked), onError: ex => AppendLog($"[Prompt Error] {ex.Message}"));
+
+    private async Task SendCommandAsync()
     {
         var cmd = CommandInputTextBox.Text.Trim();
         if (string.IsNullOrEmpty(cmd)) return;
@@ -515,7 +528,7 @@ public sealed partial class VoiceModePage : Page, INavigationAware
             res = await _voiceService.VoiceInteractAsync(cmd);
         }
 
-        var reply = res.Result ?? (res.Success ? "Operational action completed." : "Could not complete operation.");
+        var reply = res.Result ?? (res.Success ? "Operational action completed." : res.Error ?? "Could not complete operation.");
         AppendLog($"[Response] success={res.Success}, output={reply}");
 
         _ = PlayVoiceResponseAsync(reply);
@@ -525,9 +538,9 @@ public sealed partial class VoiceModePage : Page, INavigationAware
     {
         if (string.IsNullOrWhiteSpace(text)) return;
 
-        // Clean markdown formatting for clear spoken output
-        var cleanText = System.Text.RegularExpressions.Regex.Replace(text, @"[*_#`\[\]]", " ").Trim();
-        if (string.IsNullOrWhiteSpace(cleanText)) cleanText = text;
+        // Strip <think>...</think> blocks & markdown noise cleanly before speech synthesis
+        var cleanText = SparkVoiceTextSanitizer.StripForSpeech(text);
+        if (string.IsNullOrWhiteSpace(cleanText)) return;
 
         _speakingCts?.Cancel();
         _speakingCts?.Dispose();
@@ -576,10 +589,84 @@ public sealed partial class VoiceModePage : Page, INavigationAware
         }
     }
 
+    private void OnNativeAudioLevelChanged(float level)
+    {
+        DispatcherQueue?.TryEnqueue(() =>
+        {
+            if (_isMicActive)
+            {
+                VoiceLevelBar.Value = Math.Clamp(level * 100f, 0f, 100f);
+                if (_isWebViewReady && VisualizerWebView?.CoreWebView2 != null)
+                {
+                    var clamped = Math.Clamp(level, 0f, 1f).ToString("F3", System.Globalization.CultureInfo.InvariantCulture);
+                    try { _ = VisualizerWebView.CoreWebView2.ExecuteScriptAsync($"window.setAudioLevel({clamped});"); } catch { }
+                }
+            }
+        });
+    }
+
+    private void OnNativeTranscriptionReceived(string text)
+    {
+        DispatcherQueue?.TryEnqueue(async () =>
+        {
+            if (!string.IsNullOrWhiteSpace(text) && _isMicActive)
+            {
+                _speakingCts?.Cancel();
+                _ttsService.StopSpeaking();
+
+                AppendLog($"[Real Microphone STT] \"{text}\"");
+                LiveStateTitleText.Text = "THINKING...";
+                LiveSubtitleText.Text = $"User: \"{text}\"";
+
+                if (_isWebViewReady && VisualizerWebView?.CoreWebView2 != null)
+                {
+                    try { await VisualizerWebView.CoreWebView2.ExecuteScriptAsync("window.setVoiceState('THINKING');"); } catch { }
+                }
+
+                var res = await _voiceService.VoiceInteractAsync(text);
+                var reply = res.Result ?? (res.Success ? "Operational action completed." : res.Error ?? "Could not complete operation.");
+                AppendLog($"[Response] {reply}");
+
+                _ = PlayVoiceResponseAsync(reply);
+            }
+        });
+    }
+
+    private void OnNativeSpeakingChanged(bool isSpeaking)
+    {
+        if (isSpeaking && _isMicActive)
+        {
+            _coordinator?.NotifyVadSpeechState(true);
+            _speakingCts?.Cancel();
+            _ttsService.StopSpeaking();
+        }
+
+        DispatcherQueue?.TryEnqueue(() =>
+        {
+            if (isSpeaking && _isMicActive)
+            {
+                LiveStateTitleText.Text = "LISTENING (BARGE-IN)...";
+                LiveSubtitleText.Text = "Listening to you...";
+            }
+            else if (_isMicActive)
+            {
+                LiveStateTitleText.Text = "LISTENING...";
+                LiveSubtitleText.Text = "I'm listening, Sir...";
+            }
+        });
+    }
+
     private void OnVoiceSettingsClicked(object sender, RoutedEventArgs e)
     {
-        AppendLog("[Navigation] Opening dedicated Voice Mode Settings page...");
-        Frame.Navigate(typeof(VoiceModeSettingsPage));
+        AppendLog("[Navigation] Opening unified Voice & Audio Settings page...");
+        if (Frame != null)
+        {
+            Frame.Navigate(typeof(VoiceSettingsPage));
+        }
+        else
+        {
+            ((IAppCommands)CurrentApp).Navigate("legacy-voice");
+        }
     }
 
     private void OnCommandInputKeyDown(object sender, KeyRoutedEventArgs e)
@@ -593,12 +680,21 @@ public sealed partial class VoiceModePage : Page, INavigationAware
 
     public void Activate(object? parameter)
     {
+        if (_isWebViewReady && VisualizerWebView?.CoreWebView2 != null)
+        {
+            try { _ = VisualizerWebView.CoreWebView2.ExecuteScriptAsync("window.setVisualizerPaused && window.setVisualizerPaused(false);"); } catch { }
+        }
     }
 
     public void Deactivate()
     {
         _speakingCts?.Cancel();
         _ttsService.StopSpeaking();
+        if (_isWebViewReady && VisualizerWebView?.CoreWebView2 != null)
+        {
+            // Zero-GPU HUD lifecycle when page is backgrounded / navigated away
+            try { _ = VisualizerWebView.CoreWebView2.ExecuteScriptAsync("window.setVisualizerPaused && window.setVisualizerPaused(true);"); } catch { }
+        }
         if (_nativeVoiceService != null && _isMicActive)
         {
             _ = _nativeVoiceService.StopVoiceChatAsync();

@@ -79,4 +79,20 @@ public interface IComputerUseOperator
     /// Gets screen bounds for the given monitor.
     /// </summary>
     Rectangle GetScreenBounds(int monitorIndex = 0);
+
+    /// <summary>
+    /// Sends KEYUP events for all modifier keys so Ctrl/Alt/Shift/Win never stick on halt/cancel.
+    /// </summary>
+    void ReleaseAllModifierKeys() { }
+}
+
+/// <summary>
+/// Clean UIA + Mixed-DPI normalized [0..1000] operator contract (WP-16).
+/// </summary>
+public interface IDesktopOperator
+{
+    Task<DesktopObservation> ObserveAsync(DesktopObserveOptions options, CancellationToken ct = default);
+    Task<UiaElementInfo?> TryFindUiaElementAsync(string automationIdOrName, CancellationToken ct = default);
+    Task ExecuteActionAsync(NormalizedDesktopAction action, CancellationToken ct = default);
+    void ReleaseAllModifierKeys();
 }

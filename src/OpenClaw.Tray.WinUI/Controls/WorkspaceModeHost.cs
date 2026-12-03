@@ -35,6 +35,17 @@ public sealed class WorkspaceModeHost : Grid, IModeWorkspaceHost, IDisposable
         VerticalAlignment = VerticalAlignment.Stretch;
     }
 
+    private static SparkAutonomousAgentPage CreateWorkPage()
+    {
+        var page = new SparkAutonomousAgentPage();
+        if (Application.Current is App app &&
+            app.Services?.GetService(typeof(SparkAutonomousAgentViewModel)) is SparkAutonomousAgentViewModel vm)
+        {
+            page.Initialize(vm);
+        }
+        return page;
+    }
+
     /// <summary>
     /// Binds an existing ChatPage instance created by the parent WorkspaceWindow.
     /// </summary>
@@ -65,7 +76,7 @@ public sealed class WorkspaceModeHost : Grid, IModeWorkspaceHost, IDisposable
         UIElement targetElement = division switch
         {
             SparkDivision.Chat => _chatPage ??= new ChatPage(),
-            SparkDivision.Work => _workPage ??= new SparkAutonomousAgentPage(),
+            SparkDivision.Work => _workPage ??= CreateWorkPage(),
             SparkDivision.Code => _codePage ??= new CodingPage(),
             SparkDivision.Study => _studyPage ??= new StudyPage(),
             SparkDivision.Creative => _creativePage ??= new CreativePage(),

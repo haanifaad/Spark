@@ -57,6 +57,9 @@ public sealed class AudioPipelineOptions
 
     /// <summary>VAD probability threshold (0.0–1.0). Audio above this is considered speech.</summary>
     public float VadThreshold { get; init; } = 0.3f;
+
+    /// <summary>Optional path to Silero VAD ONNX model for neural speech onset detection.</summary>
+    public string? SileroVadModelPath { get; init; }
 }
 
 /// <summary>Pipeline state.</summary>

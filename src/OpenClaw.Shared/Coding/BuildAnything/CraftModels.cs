@@ -30,6 +30,8 @@ public sealed record CraftProjectSpec
     public required string TargetDirectory { get; init; }
     public IReadOnlyList<string> Requirements { get; init; } = Array.Empty<string>();
     public string ThemePreference { get; init; } = "Dark";
+    public bool RunBuildVerification { get; init; } = true;
+    public string? ModelId { get; init; }
 }
 
 /// <summary>
@@ -55,6 +57,8 @@ public sealed record CraftBuildOutput
     public string OutputType { get; init; } = "WebSite"; // "WebSite", "NativeExecutable", "CliTool"
     public string ExecutionDiagnostics { get; init; } = string.Empty;
     public IReadOnlyList<string> ArtifactFiles { get; init; } = Array.Empty<string>();
+    public int? VerificationExitCode { get; init; }
+    public string? VerificationOutput { get; init; }
 }
 
 /// <summary>
@@ -66,6 +70,7 @@ public sealed record CraftCreationSession
     public required CraftProjectSpec Spec { get; init; }
     public List<CraftGeneratedFile> GeneratedFiles { get; init; } = new();
     public CraftBuildOutput? Output { get; set; }
+    public bool UsedLlmGeneration { get; set; }
     public DateTimeOffset CreatedAt { get; init; } = DateTimeOffset.UtcNow;
     public string Status { get; set; } = "Initialized";
     public double ProgressPercentage { get; set; }

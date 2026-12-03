@@ -132,6 +132,7 @@ public sealed record FileChangeRecord
     public UnifiedDiff? Diff { get; init; }
     public DateTimeOffset Timestamp { get; init; } = DateTimeOffset.UtcNow;
     public string? BackupPath { get; init; }
+    public string? RenamedFromPath { get; init; }
 }
 
 /// <summary>

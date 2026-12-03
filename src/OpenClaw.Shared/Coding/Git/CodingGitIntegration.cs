@@ -92,7 +92,7 @@ public sealed class CodingGitIntegration
     {
         if (!IsGitRepository) return string.Empty;
 
-        var cmd = new StringBuilder("git diff");
+        var cmd = new StringBuilder("git --no-pager diff");
         if (stagedOnly) cmd.Append(" --staged");
         if (!string.IsNullOrEmpty(filePath)) cmd.Append($" -- \"{filePath}\"");
 
@@ -107,7 +107,7 @@ public sealed class CodingGitIntegration
     {
         if (!IsGitRepository) return Array.Empty<string>();
 
-        var res = await _terminal.ExecuteAsync($"git log --oneline -n {count}", timeoutSeconds: 10, ct: ct);
+        var res = await _terminal.ExecuteAsync($"git --no-pager log --oneline -n {count}", timeoutSeconds: 10, ct: ct);
         if (res.ExitCode != 0) return Array.Empty<string>();
 
         return res.CombinedOutput.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
@@ -139,6 +139,41 @@ public sealed class CodingGitIntegration
         var escapedMessage = message.Replace("\"", "\\\"").Replace("\r\n", "\n");
 
         var res = await _terminal.ExecuteAsync($"git commit -m \"{escapedMessage}\"", timeoutSeconds: 20, ct: ct);
+        return (res.ExitCode == 0, res.CombinedOutput);
+    }
+
+    public async Task<IReadOnlyList<string>> ListWorktreesAsync(CancellationToken ct = default)
+    {
+        if (!IsGitRepository) return Array.Empty<string>();
+        var res = await _terminal.ExecuteAsync("git worktree list", timeoutSeconds: 15, ct: ct);
+        if (res.ExitCode != 0) return Array.Empty<string>();
+        return res.CombinedOutput.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+    }
+
+    public async Task<(bool Success, string Output)> CreateWorktreeAsync(string branchName, string relativeWorktreePath, bool createBranch = true, CancellationToken ct = default)
+    {
+        if (!IsGitRepository) return (false, "Not a git repository");
+        ArgumentException.ThrowIfNullOrWhiteSpace(branchName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(relativeWorktreePath);
+
+        var cmd = createBranch
+            ? $"git worktree add -b \"{branchName}\" \"{relativeWorktreePath}\""
+            : $"git worktree add \"{relativeWorktreePath}\" \"{branchName}\"";
+
+        var res = await _terminal.ExecuteAsync(cmd, timeoutSeconds: 25, ct: ct);
+        return (res.ExitCode == 0, res.CombinedOutput);
+    }
+
+    public async Task<(bool Success, string Output)> RemoveWorktreeAsync(string relativeWorktreePath, bool force = false, CancellationToken ct = default)
+    {
+        if (!IsGitRepository) return (false, "Not a git repository");
+        ArgumentException.ThrowIfNullOrWhiteSpace(relativeWorktreePath);
+
+        var cmd = force
+            ? $"git worktree remove --force \"{relativeWorktreePath}\""
+            : $"git worktree remove \"{relativeWorktreePath}\"";
+
+        var res = await _terminal.ExecuteAsync(cmd, timeoutSeconds: 20, ct: ct);
         return (res.ExitCode == 0, res.CombinedOutput);
     }
 }

@@ -261,6 +261,19 @@ public sealed class SparkLiveSession : IAsyncDisposable
 
     private void OnTransportControlReceived(string type, string payload)
     {
+        if (type.Equals("transcript_delta", StringComparison.OrdinalIgnoreCase))
+        {
+            HandleTranscriptUpdate("assistant", payload ?? string.Empty, isComplete: false);
+            return;
+        }
+
+        if (type.Equals("user_speech_started", StringComparison.OrdinalIgnoreCase) ||
+            type.Equals("interrupted", StringComparison.OrdinalIgnoreCase))
+        {
+            NotifyUserSpeechStarted();
+            return;
+        }
+
         if (type.Equals("turn_complete", StringComparison.OrdinalIgnoreCase))
         {
             lock (_gate)

@@ -58,10 +58,11 @@ public class ExecApprovalV2NormalizationTests
         Assert.False(ExecShellWrapperNormalizer.Extract(["bash", "-C", "script.sh"]).IsWrapper);
         Assert.False(ExecShellWrapperNormalizer.Extract(["bash", "-eC", "script.sh"]).IsWrapper);
         Assert.False(ExecShellWrapperNormalizer.Extract(["bash", "-Ce", "script.sh"]).IsWrapper);
+        using var env = TempShellPath("bash");
         var bound = ExecReusableCommandBinder.TryBind(
             ["bash", "-eC", "script.sh"],
-            cwd: null,
-            env: null,
+            cwd: env.Dir,
+            env: env.Vars,
             out var failure);
         Assert.Equal(ExecReusableCommandBinder.BindFailure.None, failure);
         Assert.NotNull(bound);
@@ -91,10 +92,11 @@ public class ExecApprovalV2NormalizationTests
             ["pwsh", "-File", "script.ps1", "/c", "value"]).IsWrapper);
         Assert.False(ExecShellWrapperNormalizer.Extract(
             ["powershell", "-File:script.ps1", "/command:value"]).IsWrapper);
+        using var env = TempShellPath("pwsh");
         var bound = ExecReusableCommandBinder.TryBind(
             ["pwsh", "-File", "script.ps1", "/c", "value"],
-            cwd: null,
-            env: null,
+            cwd: env.Dir,
+            env: env.Vars,
             out var failure);
         Assert.Equal(ExecReusableCommandBinder.BindFailure.None, failure);
         Assert.NotNull(bound);
@@ -235,14 +237,36 @@ public class ExecApprovalV2NormalizationTests
             ["pwsh", "script.ps1", "/c", "value"]).IsWrapper);
         Assert.False(ExecShellWrapperNormalizer.Extract(
             ["pwsh", "-NoProfile", "script.ps1", "/c", "value"]).IsWrapper);
+        using var env = TempShellPath("pwsh");
         var bound = ExecReusableCommandBinder.TryBind(
             ["pwsh", "script.ps1", "/c", "value"],
-            cwd: null,
-            env: null,
+            cwd: env.Dir,
+            env: env.Vars,
             out var failure);
         Assert.Equal(ExecReusableCommandBinder.BindFailure.None, failure);
         Assert.NotNull(bound);
     }
+
+    private sealed class TempShellScope : IDisposable
+    {
+        public string Dir { get; }
+        public IReadOnlyDictionary<string, string> Vars { get; }
+        public TempShellScope(string exeBaseName)
+        {
+            Dir = Path.Combine(Path.GetTempPath(), "spark-exec-test-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Dir);
+            var exeName = OperatingSystem.IsWindows() ? exeBaseName + ".exe" : exeBaseName;
+            File.WriteAllBytes(Path.Combine(Dir, exeName), [0x4D, 0x5A]);
+            Vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["PATH"] = Dir + Path.PathSeparator + (Environment.GetEnvironmentVariable("PATH") ?? string.Empty),
+                ["PATHEXT"] = ".EXE;.CMD;.BAT"
+            };
+        }
+        public void Dispose() { try { Directory.Delete(Dir, recursive: true); } catch { } }
+    }
+
+    private static TempShellScope TempShellPath(string exeBaseName) => new(exeBaseName);
 
     [Theory]
     [InlineData("-ea")]

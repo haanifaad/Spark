@@ -198,11 +198,13 @@ public sealed class SpecialistCoordinator
                 case "@travel":
                 case "@irctc":
                 {
-                    var trains = await _travelAgent.SearchTrainsAsync("Ernakulam", "Trivandrum", DateTime.Today.AddDays(1), ct).ConfigureAwait(false);
-                    var best = trains.FirstOrDefault();
-                    var text = best != null
-                        ? $"Travel Specialist identified train: {best.RouteName} ({best.DepartureTime} - {best.ArrivalTime}) - Price: ₹{best.Price:N0}. Status: Available."
-                        : "Travel Specialist checked routes: No direct trains found for specified corridor.";
+                    var travelRes = await _travelAgent.SearchTrainsWithStatusAsync("Ernakulam", "Trivandrum", DateTime.Today.AddDays(1), ct).ConfigureAwait(false);
+                    var best = travelRes.Options.FirstOrDefault();
+                    var text = travelRes.RequiresConfiguration
+                        ? $"Travel Specialist setup required: {travelRes.StatusMessage}"
+                        : (best != null
+                            ? $"Travel Specialist identified route: {best.RouteName} ({best.DepartureTime} - {best.ArrivalTime}) - Price: ₹{best.Price:N0}."
+                            : $"Travel Specialist: {travelRes.StatusMessage}");
 
                     return new SpecialistDispatchResult
                     {
@@ -217,9 +219,10 @@ public sealed class SpecialistCoordinator
                 case "@email":
                 case "@mail":
                 {
-                    var emails = await _emailAgent.SearchEmailsAsync(instruction, unansweredOnly: false, ct).ConfigureAwait(false);
-                    var count = emails.Count;
-                    var text = $"Email Specialist searched inbox: Found {count} messages matching query. Top message: '{emails.FirstOrDefault()?.Subject ?? "None"}' from {emails.FirstOrDefault()?.From ?? "N/A"}.";
+                    var emailRes = await _emailAgent.SearchEmailsWithStatusAsync(instruction, unansweredOnly: false, ct).ConfigureAwait(false);
+                    var text = emailRes.RequiresConfiguration
+                        ? $"Email Specialist setup required: {emailRes.StatusMessage}"
+                        : $"Email Specialist searched inbox: Found {emailRes.Messages.Count} message(s). Top message: '{emailRes.Messages.FirstOrDefault()?.Subject ?? "None"}'.";
 
                     return new SpecialistDispatchResult
                     {
@@ -234,11 +237,13 @@ public sealed class SpecialistCoordinator
                 case "@shopping":
                 case "@price":
                 {
-                    var offers = await _shoppingAgent.SearchAndCompareAsync(instruction, ct).ConfigureAwait(false);
-                    var bestOffer = offers.OrderBy(o => o.Price).FirstOrDefault();
-                    var text = bestOffer != null
-                        ? $"Shopping Specialist compared prices: Best offer for '{bestOffer.ProductName}' at {bestOffer.MerchantName} for ₹{bestOffer.Price:N0} (Delivery: {bestOffer.DeliveryTime})."
-                        : "Shopping Specialist: No matching offers found across merchants.";
+                    var shopRes = await _shoppingAgent.SearchAndCompareWithStatusAsync(instruction, ct).ConfigureAwait(false);
+                    var bestOffer = shopRes.Offers.OrderBy(o => o.Price).FirstOrDefault();
+                    var text = shopRes.RequiresConfiguration
+                        ? $"Shopping Specialist setup required: {shopRes.StatusMessage}"
+                        : (bestOffer != null
+                            ? $"Shopping Specialist compared prices: Best offer for '{bestOffer.ProductName}' at {bestOffer.MerchantName} for ₹{bestOffer.Price:N0}."
+                            : $"Shopping Specialist: {shopRes.StatusMessage}");
 
                     return new SpecialistDispatchResult
                     {

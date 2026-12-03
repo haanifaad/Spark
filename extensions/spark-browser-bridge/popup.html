@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>SPARK Browser Bridge</title>
+  <style>
+    body { font-family: system-ui, sans-serif; width: 290px; padding: 12px; background: #0d1117; color: #e6edf3; }
+    h3 { margin: 0 0 8px 0; color: #38bdf8; }
+    input, button { width: 100%; box-sizing: border-box; margin-top: 8px; padding: 7px; border-radius: 6px; border: 1px solid #30363d; }
+    input { background: #161b22; color: #fff; }
+    button { background: #0284c7; color: #fff; font-weight: 600; border: none; cursor: pointer; }
+    button.danger { background: #dc2626; }
+    .status { font-size: 12px; margin-top: 8px; color: #94a3b8; }
+  </style>
+</head>
+<body>
+  <h3>SPARK Tab Bridge</h3>
+  <input id="port" type="number" value="18792" placeholder="Loopback Port" />
+  <input id="token" type="password" placeholder="SPARK Pairing Token" />
+  <button id="btnPermit">Permit Current Tab</button>
+  <button id="btnRevoke" class="danger">Revoke Tab Access</button>
+  <div id="status" class="status">Disconnected</div>
+  <script src="popup.js"></script>
+</body>
+</html>

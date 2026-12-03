@@ -78,7 +78,7 @@ public sealed class VoiceModeModelsConfig
 {
     public VoiceModelCapabilityConfig Hearing { get; set; } = new(VoiceCapabilityKind.Hearing, "Google", "gemini-2.5-flash-native-audio-preview-12-2025") { Language = "auto" };
     public VoiceModelCapabilityConfig Thinking { get; set; } = new(VoiceCapabilityKind.Thinking, "Google", "gemini-2.5-flash-native-audio-preview-12-2025") { Temperature = 0.7 };
-    public VoiceModelCapabilityConfig Speaking { get; set; } = new(VoiceCapabilityKind.Speaking, "EdgeTTS", "edge-tts-neural") { Voice = "en-US-GuyNeural", Speed = 1.0, Language = "en" };
+    public VoiceModelCapabilityConfig Speaking { get; set; } = new(VoiceCapabilityKind.Speaking, "Kokoro", "kokoro-82m") { Voice = "af_heart", Speed = 1.0, Language = "en" };
     public VoiceModelCapabilityConfig Background { get; set; } = new(VoiceCapabilityKind.Background, "Google", "gemini-2.5-flash") { TimeoutSeconds = 60, MaxOutputTokens = 4096 };
     public VoiceModelCapabilityConfig Coding { get; set; } = new(VoiceCapabilityKind.Coding, "Anthropic", "claude-3-5-sonnet-20241022") { Temperature = 0.2 };
 

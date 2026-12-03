@@ -21,6 +21,50 @@ public sealed record StudyNotebook
     public DateTime CreatedAtUtc { get; init; } = DateTime.UtcNow;
     public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
     public Dictionary<string, string> Metadata { get; init; } = [];
+    public StudyNotebookSettings? Settings { get; set; }
+}
+
+public sealed record StudyNotebookSettings
+{
+    public string? PreferredModelId { get; set; }
+    public string PrivacyMode { get; set; } = "Balanced";
+    public string EmbeddingProviderMode { get; set; } = "Auto";
+    public string TtsProvider { get; set; } = "kokoro";
+    public string DefaultLanguage { get; set; } = "English";
+    public string DefaultTeachingMode { get; set; } = "Standard";
+    public bool StrictGroundedOnly { get; set; } = true;
+}
+
+public sealed record StudyNotebookMessage
+{
+    public required string Id { get; init; }
+    public required string NotebookId { get; init; }
+    public required string UserId { get; init; }
+    public required StudyMessageSender Sender { get; init; }
+    public required string Content { get; init; }
+    public List<StudyChunkCitation> VerifiedCitations { get; init; } = [];
+    public bool IsGroundedInSources { get; init; }
+    public string? ModelUsed { get; init; }
+    public int InputTokens { get; init; }
+    public int OutputTokens { get; init; }
+    public DateTime TimestampUtc { get; init; } = DateTime.UtcNow;
+}
+
+public sealed record StudyDivisionSettings
+{
+    public string UserId { get; set; } = "default";
+    public string? PreferredModelId { get; set; }
+    public string PrivacyMode { get; set; } = "Balanced";
+    public string EmbeddingProviderMode { get; set; } = "Auto";
+    public string OllamaEmbeddingModel { get; set; } = "nomic-embed-text";
+    public string TtsProvider { get; set; } = "windows";
+    public string DefaultLanguage { get; set; } = "English";
+    public string DefaultTeachingMode { get; set; } = "Standard";
+    public string DefaultEducationLevel { get; set; } = "University";
+    public bool StrictGroundedDefault { get; set; } = true;
+    public long TotalInputTokens { get; set; }
+    public long TotalOutputTokens { get; set; }
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
 }
 
 /// <summary>

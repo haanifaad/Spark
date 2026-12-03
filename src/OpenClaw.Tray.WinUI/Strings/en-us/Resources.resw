@@ -3539,9 +3539,6 @@ MXC could not be verified. Commands are blocked. Repair the installation or retr
   <data name="V2_Progress_Stage_ConfiguringInstance" xml:space="preserve">
     <value>Configuring instance</value>
   </data>
-  <data name="V2_Progress_Stage_InstallingSPARK" xml:space="preserve">
-    <value>Installing SPARK</value>
-  </data>
   <data name="V2_Progress_Stage_PreparingGateway" xml:space="preserve">
     <value>Preparing gateway</value>
   </data>
@@ -7890,7 +7887,6 @@ After enrolling, return to Settings &gt; Windows Update and check for updates. I
   <data name="Inbox_AgeMinutesFormat" xml:space="preserve"><value>{0}m</value></data>
   <data name="Inbox_AgeHoursFormat" xml:space="preserve"><value>{0}h</value></data>
   <data name="Inbox_AgeDaysFormat" xml:space="preserve"><value>{0}d</value></data>
-  <data name="Inbox_AskSPARK.Content" xml:space="preserve"><value>Ask SPARK</value></data>
   <data name="Inbox_OpenChat" xml:space="preserve"><value>Open chat</value></data>
   <data name="Inbox_OpenAutomations" xml:space="preserve"><value>Open Automations</value></data>
   <data name="Inbox_AutomationFailed" xml:space="preserve"><value>Failed</value></data>

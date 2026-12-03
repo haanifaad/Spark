@@ -74,7 +74,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://www.jumpserver.org",
             Version = "0.1.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -89,7 +89,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://openrefine.org/",
             Version = "1.0.1",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -104,7 +104,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://github.com/HKUDS/CLI-Anything",
             Version = "1.0.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -119,7 +119,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://wiremock.org",
             Version = "0.1.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -134,7 +134,8 @@ public static class SparkCliHubCatalog
             Homepage = "https://github.com/fpillet/NSLogger",
             Version = "0.1.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            SupportedPlatforms = new[] { "macOS" },
+            IsInstalled = false
         },
         new()
         {
@@ -149,7 +150,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://anygen.com",
             Version = "1.0.0",
             MatrixTags = new[] { "knowledge-research" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -164,7 +165,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://adguard.com/adguard-home/overview.html",
             Version = "1.0.1",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -179,7 +180,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://www.audacityteam.org",
             Version = "1.0.0",
             MatrixTags = new[] { "video-creation", "game-development" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -194,7 +195,7 @@ public static class SparkCliHubCatalog
             Homepage = "http://ackiesound.ifdef.jp/",
             Version = "1.0.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -209,7 +210,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://www.blender.org",
             Version = "1.0.0",
             MatrixTags = new[] { "3d-cad", "game-development" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -224,7 +225,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://github.com/apireno/DOMShell",
             Version = "1.0.0",
             MatrixTags = new[] { "knowledge-research" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -239,7 +240,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://mgr.post.japanpost.jp/C30P01Action.do",
             Version = "0.1.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -254,7 +255,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://github.com/comfyanonymous/ComfyUI",
             Version = "1.0.0",
             MatrixTags = new[] { "game-development", "image-design" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -269,7 +270,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://www.drawio.com",
             Version = "1.0.0",
             MatrixTags = new[] { "knowledge-research", "image-design" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -284,7 +285,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://www.envox.eu/studio/studio-introduction/",
             Version = "0.1.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -299,7 +300,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://github.com/chimera-defi/eth2-quickstart",
             Version = "1.0.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -314,7 +315,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://www.firefly-iii.org",
             Version = "1.0.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -329,7 +330,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://www.gimp.org",
             Version = "1.0.0",
             MatrixTags = new[] { "video-creation", "image-design" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -344,7 +345,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://inkscape.org",
             Version = "1.0.1",
             MatrixTags = new[] { "video-creation", "game-development", "image-design" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -359,7 +360,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://kdenlive.org",
             Version = "1.0.0",
             MatrixTags = new[] { "video-creation" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -374,7 +375,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://krita.org",
             Version = "1.0.0",
             MatrixTags = new[] { "video-creation", "game-development", "image-design" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -389,7 +390,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://calibre-ebook.com",
             Version = "1.0.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -404,7 +405,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://www.libreoffice.org",
             Version = "1.0.1",
             MatrixTags = new[] { "knowledge-research" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -419,7 +420,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://lldb.llvm.org",
             Version = "1.0.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -434,7 +435,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://www.zotero.org",
             Version = "0.4.1",
             MatrixTags = new[] { "knowledge-research" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -449,7 +450,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://mubu.com",
             Version = "0.1.1",
             MatrixTags = new[] { "knowledge-research" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -464,7 +465,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://mermaid.js.org",
             Version = "1.0.0",
             MatrixTags = new[] { "knowledge-research", "image-design" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -479,7 +480,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://notebooklm.google.com",
             Version = "0.1.0",
             MatrixTags = new[] { "knowledge-research" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -494,7 +495,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://ollama.com",
             Version = "1.0.1",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -509,7 +510,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://openwebui.com",
             Version = "1.0.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -524,7 +525,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://obsproject.com",
             Version = "1.0.0",
             MatrixTags = new[] { "video-creation" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -539,7 +540,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://shotcut.org",
             Version = "1.0.0",
             MatrixTags = new[] { "video-creation" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -554,7 +555,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://github.com/siddharthvaddem/openscreen",
             Version = "1.0.0",
             MatrixTags = new[] { "video-creation" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -569,7 +570,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://zoom.us",
             Version = "1.0.1",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -584,7 +585,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://novita.ai",
             Version = "1.0.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -599,7 +600,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://github.com/t4tarzan/cli-anything-seaclip",
             Version = "1.0.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -614,7 +615,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://pm2.keymetrics.io",
             Version = "1.0.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -629,7 +630,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://qgis.org",
             Version = "1.0.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -644,7 +645,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://www.trychroma.com",
             Version = "1.0.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -659,7 +660,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://musescore.org",
             Version = "1.0.0",
             MatrixTags = new[] { "game-development" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -674,7 +675,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://www.sketch.com",
             Version = "1.0.0",
             MatrixTags = new[] { "image-design" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -689,7 +690,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://www.freecad.org",
             Version = "1.1.0",
             MatrixTags = new[] { "3d-cad", "game-development" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -704,7 +705,8 @@ public static class SparkCliHubCatalog
             Homepage = "https://iterm2.com",
             Version = "1.0.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            SupportedPlatforms = new[] { "macOS" },
+            IsInstalled = false
         },
         new()
         {
@@ -719,7 +721,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://github.com/HKUDS/CLI-Anything/tree/main/slay_the_spire_ii",
             Version = "1.0.0",
             MatrixTags = new[] { "game-development" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -734,7 +736,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://rms.teltonika-networks.com",
             Version = "1.0.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -749,7 +751,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://renderdoc.org",
             Version = "0.1.0",
             MatrixTags = new[] { "3d-cad" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -764,7 +766,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://dev.epicgames.com/documentation/en-us/unreal-engine/unreal-insights-in-unreal-engine",
             Version = "0.1.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -779,7 +781,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://github.com/edwinmeng163-oss/UEAtelier",
             Version = "0.23.1",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -794,7 +796,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://developer.nvidia.com/nsight-graphics",
             Version = "0.2.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -809,7 +811,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://github.com/WEIFENG2333/VideoCaptioner",
             Version = "1.0.0",
             MatrixTags = new[] { "video-creation" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -824,7 +826,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://github.com/ashroth/intelwatch",
             Version = "1.0.0",
             MatrixTags = new[] { "knowledge-research" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -839,7 +841,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://github.com/allthingssecurity/clibrowser",
             Version = "0.1.0",
             MatrixTags = new[] { "knowledge-research" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -854,7 +856,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://cloudcompare.org",
             Version = "1.0.0",
             MatrixTags = new[] { "3d-cad" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -869,7 +871,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://exa.ai",
             Version = "1.0.0",
             MatrixTags = new[] { "knowledge-research" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -884,7 +886,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://godotengine.org",
             Version = "1.0.0",
             MatrixTags = new[] { "3d-cad", "game-development" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -899,7 +901,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://sbox.game",
             Version = "1.0.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -914,7 +916,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://github.com/Akabane71/dify-workflow-cli",
             Version = "0.1.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -929,7 +931,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://n8n.io",
             Version = "2.4.7",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -944,7 +946,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://github.com/rsasaki0109/CloudAnalyzer",
             Version = "1.0.0",
             MatrixTags = new[] { "3d-cad" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -959,7 +961,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://obsidian.md",
             Version = "1.1.0",
             MatrixTags = new[] { "knowledge-research" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -974,7 +976,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://joplinapp.org",
             Version = "1.0.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -989,7 +991,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://github.com/dptech-corp/Uni-Mol/tree/main/unimol_tools",
             Version = "1.0.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -1004,7 +1006,8 @@ public static class SparkCliHubCatalog
             Homepage = "https://github.com/achiya-automation/safari-mcp",
             Version = "1.0.0",
             MatrixTags = new[] { "knowledge-research" },
-            IsInstalled = true
+            SupportedPlatforms = new[] { "macOS" },
+            IsInstalled = false
         },
         new()
         {
@@ -1019,7 +1022,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://github.com/HKUDS/CLI-Anything/tree/main/macrocli",
             Version = "1.0.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -1034,7 +1037,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://x.com",
             Version = "1.0.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -1049,7 +1052,8 @@ public static class SparkCliHubCatalog
             Homepage = "https://github.com/achiya-automation/quietshrink",
             Version = "1.0.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            SupportedPlatforms = new[] { "macOS" },
+            IsInstalled = false
         },
         new()
         {
@@ -1064,7 +1068,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://www.stata.com",
             Version = "0.1.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -1079,7 +1083,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://inkstitch.org",
             Version = "0.1.1",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -1094,7 +1098,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://github.com/collectivewinca/hacker-feeds-cli",
             Version = "1.0.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -1109,7 +1113,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://mailchimp.com/developer/marketing/",
             Version = "0.1.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -1124,7 +1128,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://3mf.io",
             Version = "1.0.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -1139,7 +1143,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://platform.minimax.io",
             Version = "1.1.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -1154,7 +1158,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://github.com/siyuan-note/siyuan",
             Version = "1.0.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -1169,7 +1173,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://www.live2d.com",
             Version = "0.3.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -1184,7 +1188,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://www.tigrisdata.com",
             Version = "1.0.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -1199,7 +1203,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://tinyfish.ai",
             Version = "0.1.1",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -1214,7 +1218,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://github.com/meerk40t/meerk40t",
             Version = "1.3.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -1229,7 +1233,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://palmier.com",
             Version = "0.1.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -1244,7 +1248,7 @@ public static class SparkCliHubCatalog
             Homepage = "https://magnific.com",
             Version = "0.1.0",
             MatrixTags = Array.Empty<string>(),
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -1259,7 +1263,7 @@ public static class SparkCliHubCatalog
             Homepage = null,
             Version = "1.0.0",
             MatrixTags = new[] { "video-creation" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -1274,7 +1278,7 @@ public static class SparkCliHubCatalog
             Homepage = null,
             Version = "1.0.0",
             MatrixTags = new[] { "video-creation" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -1289,7 +1293,7 @@ public static class SparkCliHubCatalog
             Homepage = null,
             Version = "1.0.0",
             MatrixTags = new[] { "video-creation" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -1304,7 +1308,7 @@ public static class SparkCliHubCatalog
             Homepage = null,
             Version = "1.0.0",
             MatrixTags = new[] { "video-creation" },
-            IsInstalled = true
+            IsInstalled = false
         },
         new()
         {
@@ -1319,7 +1323,7 @@ public static class SparkCliHubCatalog
             Homepage = null,
             Version = "1.0.0",
             MatrixTags = new[] { "video-creation" },
-            IsInstalled = true
+            IsInstalled = false
         },
     };
 

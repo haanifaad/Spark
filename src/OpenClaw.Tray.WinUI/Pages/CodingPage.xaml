@@ -45,6 +45,8 @@
                             <TextBlock Text="Open Project..."/>
                         </StackPanel>
                     </Button>
+                    <ComboBox x:Name="RecentWorkspacesCombo" MinWidth="170" Height="32" VerticalAlignment="Center"
+                              PlaceholderText="Recent Workspaces..." SelectionChanged="OnRecentWorkspaceSelected"/>
                 </StackPanel>
 
                 <!-- Workspace Metadata Badges -->
@@ -296,10 +298,16 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBox x:Name="ReverseTargetPathBox" Grid.Column="0" PlaceholderText="Select binary, assembly, ASAR, APK, or bundle file to reverse engineer..."/>
-                                <Button x:Name="BtnBrowseReverseTarget" Grid.Column="1" Content="Browse..." Click="OnBrowseReverseTargetClicked"/>
-                                <Button x:Name="BtnInspectTarget" Grid.Column="2" Content="Inspect Target" Click="OnInspectTargetClicked" Style="{StaticResource AccentButtonStyle}"/>
+                                <ComboBox x:Name="ReaBridgeModeCombo" Grid.Column="1" SelectedIndex="0" MinWidth="170">
+                                    <ComboBoxItem Content="Built-In PEReader (Safe)" Tag="BuiltInReadOnly"/>
+                                    <ComboBoxItem Content="REA Agents MCP" Tag="ReaAgentsMcp"/>
+                                    <ComboBoxItem Content="Craft Anything MCP" Tag="CraftAnythingMcp"/>
+                                </ComboBox>
+                                <Button x:Name="BtnBrowseReverseTarget" Grid.Column="2" Content="Browse..." Click="OnBrowseReverseTargetClicked"/>
+                                <Button x:Name="BtnInspectTarget" Grid.Column="3" Content="Inspect Target" Click="OnInspectTargetClicked" Style="{StaticResource AccentButtonStyle}"/>
                             </Grid>
                         </StackPanel>
                     </Border>
@@ -348,26 +356,66 @@
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="150"/>
-                                    <ColumnDefinition Width="220"/>
+                                    <ColumnDefinition Width="240"/>
                                     <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Grid.Column="0" Text="CLI Hub:" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" FontWeight="SemiBold"/>
                                 <ComboBox x:Name="HarnessCategoryCombo" Grid.Column="1" HorizontalAlignment="Stretch" SelectionChanged="OnHarnessCategoryChanged" PlaceholderText="All Categories"/>
                                 <ComboBox x:Name="HarnessSelectorCombo" Grid.Column="2" HorizontalAlignment="Stretch" SelectionChanged="OnHarnessSelected" PlaceholderText="Select Harness (84+)..."/>
-                                <TextBox x:Name="NlToCliBox" Grid.Column="3" PlaceholderText="Translate natural language to CLI (e.g. render blender scene, generate suno music)..." KeyDown="OnNlToCliKeyDown"/>
-                                <Button x:Name="BtnNlToCli" Grid.Column="4" Content="Generate CLI" Click="OnNlToCliClicked"/>
+                                <TextBox x:Name="NlToCliBox" Grid.Column="3" PlaceholderText="NL to CLI or Target App/Repo Path for Harness Build..." KeyDown="OnNlToCliKeyDown"/>
+                                <Button x:Name="BtnNlToCli" Grid.Column="4" Content="Translate" Click="OnNlToCliClicked"/>
+                                <Button x:Name="BtnBuildCliHarness" Grid.Column="5" Content="Build CLI Harness" Click="OnBuildCliHarnessClicked" ToolTipService.ToolTip="Run 7-Phase CLI-Anything Generator &amp; SKILL.md registration"/>
                             </Grid>
-                            <TextBlock x:Name="HarnessDetailsText" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" Visibility="Collapsed"/>
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="HarnessDetailsText" Grid.Column="0" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                <Button x:Name="BtnTestCliJson" Grid.Column="1" Content="Test --json" Click="OnTestCliJsonClicked" Padding="8,2"/>
+                                <Button x:Name="BtnProbeCliCatalog" Grid.Column="2" Content="Re-Probe OS" Click="OnProbeCliCatalogClicked" Padding="8,2"/>
+                            </Grid>
                         </StackPanel>
                     </Border>
 
                     <!-- Terminal Console Output -->
-                    <Border Grid.Row="1" Background="{ThemeResource LayerFillColorDefaultBrush}" CornerRadius="6" Padding="12" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Margin="0,0,0,8">
-                        <ScrollViewer x:Name="TerminalScrollViewer" VerticalScrollBarVisibility="Auto">
-                            <TextBlock x:Name="TerminalOutputText" Style="{StaticResource MonospaceTextStyle}" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" Text="SPARK CLI Intelligence &amp; Terminal Console Initialized."/>
-                        </ScrollViewer>
-                    </Border>
+                    <Grid Grid.Row="1" Margin="0,0,0,8">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <Border Grid.Row="0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="6" Padding="8,4" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Margin="0,0,0,6">
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="160"/>
+                                    <ColumnDefinition Width="140"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="ConPTY:" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                                <ComboBox x:Name="TerminalSessionCombo" Grid.Column="1" HorizontalAlignment="Stretch" SelectionChanged="OnTerminalSessionChanged" PlaceholderText="Default Session"/>
+                                <ComboBox x:Name="TerminalShellCombo" Grid.Column="2" HorizontalAlignment="Stretch" SelectedIndex="0">
+                                    <ComboBoxItem Content="cmd.exe" Tag="cmd.exe /V:ON"/>
+                                    <ComboBoxItem Content="powershell.exe" Tag="powershell.exe -NoLogo -NoProfile"/>
+                                    <ComboBoxItem Content="pwsh.exe" Tag="pwsh.exe -NoLogo -NoProfile"/>
+                                    <ComboBoxItem Content="python -i" Tag="python -i"/>
+                                </ComboBox>
+                                <Button x:Name="BtnNewPtySession" Grid.Column="3" Content="+ Shell" Click="OnNewTerminalSessionClicked"/>
+                                <TextBlock x:Name="TerminalPtySizeText" Grid.Column="4" Text="120x30" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,8,0"/>
+                                <Button x:Name="TerminalKillTreeButton" Grid.Column="5" Content="Kill Tree" Click="OnTerminalKillTreeClicked"/>
+                            </Grid>
+                        </Border>
+                        <Border Grid.Row="1" Background="{ThemeResource LayerFillColorDefaultBrush}" CornerRadius="6" Padding="12" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                            <ScrollViewer x:Name="TerminalScrollViewer" VerticalScrollBarVisibility="Auto" SizeChanged="OnTerminalViewportSizeChanged">
+                                <TextBlock x:Name="TerminalOutputText" Style="{StaticResource MonospaceTextStyle}" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" Text="SPARK CLI Intelligence &amp; Persistent ConPTY Console Initialized."/>
+                            </ScrollViewer>
+                        </Border>
+                    </Grid>
 
                     <!-- Input Bar -->
                     <StackPanel Grid.Row="2" Spacing="4">
@@ -379,9 +427,9 @@
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <TextBox x:Name="TerminalInputBox" Grid.Column="0" PlaceholderText="Enter command line (e.g. dotnet build, git status, cd src, Up/Down history)..." KeyDown="OnTerminalInputKeyDown"/>
+                            <TextBox x:Name="TerminalInputBox" Grid.Column="0" PlaceholderText="Enter command or interactive input (Ctrl+C interrupts, Up/Down history)..." KeyDown="OnTerminalInputKeyDown"/>
                             <Button x:Name="TerminalRunButton" Grid.Column="1" Content="Run" Click="OnTerminalRunClicked" Style="{StaticResource AccentButtonStyle}"/>
-                            <Button x:Name="TerminalCancelButton" Grid.Column="2" Content="Cancel" Click="OnTerminalCancelClicked" IsEnabled="False"/>
+                            <Button x:Name="TerminalCancelButton" Grid.Column="2" Content="Ctrl+C" Click="OnTerminalCancelClicked" IsEnabled="True"/>
                             <Button x:Name="TerminalClearButton" Grid.Column="3" Content="Clear" Click="OnTerminalClearClicked"/>
                         </Grid>
                     </StackPanel>
@@ -415,11 +463,13 @@
                                     <ColumnDefinition Width="2*"/>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBox x:Name="AuditTargetUrlBox" Grid.Column="0" PlaceholderText="Target URL (e.g. http://localhost:3000)..."/>
                                 <TextBox x:Name="AuditRepoPathBox" Grid.Column="1" PlaceholderText="Target Repository (defaults to active project)..."/>
-                                <CheckBox x:Name="AuditAuthCheck" Grid.Column="2" Content="Authorized Target Scope" IsChecked="True"/>
-                                <Button x:Name="BtnStartAudit" Grid.Column="3" Content="Launch Audit" Click="OnStartAuditClicked" Style="{StaticResource AccentButtonStyle}"/>
+                                <CheckBox x:Name="AuditAuthCheck" Grid.Column="2" Content="I confirm written authorization to test this local/owned target" IsChecked="False"/>
+                                <CheckBox x:Name="AuditLiveDastCheck" Grid.Column="3" Content="Live DAST" IsChecked="False" ToolTipService.ToolTip="Enable active HTTP/Playwright DAST verification against the consented origin"/>
+                                <Button x:Name="BtnStartAudit" Grid.Column="4" Content="Launch Audit" Click="OnStartAuditClicked" Style="{StaticResource AccentButtonStyle}"/>
                             </Grid>
                         </StackPanel>
                     </Border>
@@ -450,8 +500,8 @@
                         <Border Grid.Column="0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="8" Padding="12" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
                                 <StackPanel x:Name="AuditFindingsPanel" Spacing="6">
-                                    <TextBlock Text="Verified Findings (No Exploit, No Report)" Style="{StaticResource BodyStrongTextBlockStyle}"/>
-                                    <TextBlock x:Name="AuditEmptyFindingsText" Text="No findings yet. Launch audit to execute vulnerability scans and exploitation proofs."
+                                    <TextBlock Text="Security Findings (StaticHeuristic vs PoCVerified)" Style="{StaticResource BodyStrongTextBlockStyle}"/>
+                                    <TextBlock x:Name="AuditEmptyFindingsText" Text="No findings yet. Launch audit to run SAST/Bandit scans or authorized DAST verification."
                                                Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
                                 </StackPanel>
                             </ScrollViewer>
@@ -494,8 +544,11 @@
                             <TextBlock x:Name="DiffStatsText" Text="" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
+                            <TextBox x:Name="GitCommitMessageBox" Width="220" PlaceholderText="Commit message..."/>
+                            <Button x:Name="GitCommitButton" Content="Commit" Click="OnGitCommitClicked"/>
+                            <Button x:Name="GitWorktreeButton" Content="Worktree" Click="OnGitWorktreeClicked"/>
                             <Button x:Name="RefreshGitDiffButton" Content="Working Git Diff" Click="OnRefreshGitDiffClicked"/>
-                            <Button x:Name="RevertFileButton" Content="Revert Change" Click="OnRevertFileClicked" Visibility="Collapsed"/>
+                            <Button x:Name="RevertFileButton" Content="Revert Change (Undo)" Click="OnRevertFileClicked" Visibility="Collapsed"/>
                         </StackPanel>
                     </Grid>
                     <Border Grid.Row="1" Background="{ThemeResource LayerFillColorDefaultBrush}" CornerRadius="6" Padding="12" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">

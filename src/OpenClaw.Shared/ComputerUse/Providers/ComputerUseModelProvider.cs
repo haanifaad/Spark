@@ -1,27 +1,30 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Net.Http;
-using System.Net.Http.Headers;
+using System.Linq;
 using System.Text;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using OpenClaw.Shared.ComputerUse.Types;
+using OpenClaw.Shared.Inference;
 using OpenClaw.Shared.Inference.Routing;
 
 namespace OpenClaw.Shared.ComputerUse.Providers;
 
 /// <summary>
-/// Model integration provider bridging SPARK's intelligence router with Vision-Language Models for Computer Use.
-/// Supports OpenAI-compatible endpoints, local Ollama vision models, and custom routing chains.
+/// Unified Vision-Language Model provider for Computer Use routing ALL requests cleanly
+/// through <see cref="ISparkInferenceEngine"/> and <see cref="OpenClaw.Shared.Security.SparkCredentialVault"/>
+/// with zero raw environment-variable key bypasses and Anthropic-style screenshot cache pruning.
 /// </summary>
 public sealed class ComputerUseModelProvider : IComputerUseModelProvider, IDisposable
 {
-    private readonly HttpClient _httpClient;
+    public const int DefaultMinRecentImages = 3;
+    public const int DefaultImagePruneInterval = 40;
+
     private readonly ISparkModelRouter? _modelRouter;
+    private readonly ISparkInferenceEngine _inferenceEngine;
     private readonly IOpenClawLogger? _logger;
-    private readonly bool _ownsHttpClient;
+    private readonly bool _ownsInferenceEngine;
 
     public const string DefaultSystemPrompt =
 @"You are a GUI agent. You are given a task and your action history, with screenshots. You need to perform the next action to complete the task.
@@ -50,35 +53,98 @@ call_user() # Ask user for assistance if unsolvable or requires human input.
 
 ## Note
 - Coordinates [x1, y1, x2, y2] are normalized on a [0..1000] scale.
-- Write a small plan and summarize your next action in one sentence in Thought part.
-";
+- Prefer visible UIA semantic controls when listed. Never enter credentials autonomously.";
 
     public ComputerUseModelProvider(
         ISparkModelRouter? modelRouter = null,
-        HttpClient? httpClient = null,
+        ISparkInferenceEngine? inferenceEngine = null,
         IOpenClawLogger? logger = null)
     {
         _modelRouter = modelRouter;
         _logger = logger;
-        if (httpClient != null)
+        if (inferenceEngine != null)
         {
-            _httpClient = httpClient;
-            _ownsHttpClient = false;
+            _inferenceEngine = inferenceEngine;
+            _ownsInferenceEngine = false;
         }
         else
         {
-            _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
-            _ownsHttpClient = true;
+            _inferenceEngine = new SparkInferenceEngine(_modelRouter ?? new SparkModelRouter());
+            _ownsInferenceEngine = true;
         }
+    }
+
+    /// <summary>
+    /// Prunes historical step screenshots beyond the N most recent images (default 3)
+    /// while preserving text reasoning and action transcripts for high KV-cache stability.
+    /// </summary>
+    public static IReadOnlyList<ComputerUseStep> StripImagesAtIntervals(
+        IReadOnlyList<ComputerUseStep> steps,
+        int minImagesToKeep = DefaultMinRecentImages,
+        int pruneInterval = DefaultImagePruneInterval)
+    {
+        if (steps == null || steps.Count == 0)
+            return Array.Empty<ComputerUseStep>();
+
+        var imageIndices = new List<int>();
+        for (int i = 0; i < steps.Count; i++)
+        {
+            if (!string.IsNullOrEmpty(steps[i].ScreenshotBeforeBase64) ||
+                !string.IsNullOrEmpty(steps[i].ScreenshotAfterBase64))
+            {
+                imageIndices.Add(i);
+            }
+        }
+
+        if (imageIndices.Count <= minImagesToKeep)
+            return steps;
+
+        int cutoff = imageIndices.Count - minImagesToKeep;
+        var indicesToStrip = new HashSet<int>();
+        for (int k = 0; k < cutoff; k++)
+        {
+            if (imageIndices.Count >= pruneInterval || k < cutoff)
+                indicesToStrip.Add(imageIndices[k]);
+        }
+
+        var result = new List<ComputerUseStep>(steps.Count);
+        for (int i = 0; i < steps.Count; i++)
+        {
+            var s = steps[i];
+            if (indicesToStrip.Contains(i))
+            {
+                result.Add(new ComputerUseStep
+                {
+                    StepIndex = s.StepIndex,
+                    Timestamp = s.Timestamp,
+                    Thought = s.Thought,
+                    Action = s.Action,
+                    ExecutionOutput = s.ExecutionOutput,
+                    Verification = s.Verification,
+                    ScreenWidth = s.ScreenWidth,
+                    ScreenHeight = s.ScreenHeight,
+                    ScaleFactor = s.ScaleFactor,
+                    StepDurationMs = s.StepDurationMs,
+                    ScreenshotBeforeBase64 = null,
+                    ScreenshotAfterBase64 = null
+                });
+            }
+            else
+            {
+                result.Add(s);
+            }
+        }
+
+        return result;
     }
 
     public async Task<ComputerUseModelResponse> GenerateActionAsync(
         ComputerUseModelRequest request,
         CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(request);
         var sw = Stopwatch.StartNew();
 
-        // 1. Resolve target model through SPARK Router if available
         SparkModelDescriptor? targetModel = request.ModelDescriptor;
         if (targetModel == null && _modelRouter != null)
         {
@@ -92,20 +158,59 @@ call_user() # Ask user for assistance if unsolvable or requires human input.
         }
 
         string modelId = targetModel?.ModelId ?? request.PreferredModelId ?? "qwen2.5-vl";
-        var provider = targetModel?.Provider ?? SparkModelProvider.Local;
 
         try
         {
-            // 2. Dispatch based on provider type
-            if (provider == SparkModelProvider.Ollama)
+            var prunedHistory = StripImagesAtIntervals(request.HistorySteps);
+            var messages = new List<SparkInferenceMessage>();
+
+            if (prunedHistory.Count > 0)
             {
-                return await InvokeOllamaVisionAsync(request, modelId, sw, ct).ConfigureAwait(false);
+                var historySb = new StringBuilder();
+                historySb.AppendLine("Previous Actions Executed:");
+                foreach (var step in prunedHistory)
+                {
+                    historySb.AppendLine($"Step {step.StepIndex}: Thought: {step.Thought} -> Action: {step.Action} (Result: {step.ExecutionOutput?.Message})");
+                }
+                messages.Add(new SparkInferenceMessage("user", historySb.ToString()));
             }
-            else
+
+            var uiaSummary = request.VisibleElements.Count > 0
+                ? "\nUIA Controls:\n" + string.Join("\n", request.VisibleElements.Take(25).Select(e =>
+                    $"- [{e.Role}] \"{e.Name}\" ({e.Bounds.X},{e.Bounds.Y},{e.Bounds.Width}x{e.Bounds.Height}){(e.IsPassword ? " [PASSWORD]" : "")}"))
+                : string.Empty;
+
+            var images = new List<SparkImagePart>();
+            if (!string.IsNullOrEmpty(request.CurrentScreenshotBase64))
             {
-                // Default to OpenAI-compatible VLM endpoint
-                return await InvokeOpenAiCompatibleAsync(request, modelId, sw, ct).ConfigureAwait(false);
+                images.Add(new SparkImagePart("image/png", request.CurrentScreenshotBase64));
             }
+
+            messages.Add(new SparkInferenceMessage(
+                Role: "user",
+                Content: $"Task: {request.Goal}\nActive Window: {request.ActiveWindowTitle ?? "Unknown"}{uiaSummary}\nWhat is the next action?",
+                Images: images.Count > 0 ? images : null));
+
+            var result = await _inferenceEngine.CompleteChatAsync(new SparkInferenceRequest
+            {
+                ModelId = modelId,
+                SystemPrompt = DefaultSystemPrompt,
+                TaskCategory = SparkTaskCategory.ImageUnderstanding,
+                PrivacyMode = SparkModelPrivacyMode.PreferLocal,
+                Temperature = request.Temperature,
+                MaxTokens = request.MaxTokens,
+                Messages = messages
+            }, ct).ConfigureAwait(false);
+
+            sw.Stop();
+            if (!result.Success)
+                return ComputerUseModelResponse.Fail(result.ErrorMessage ?? "VLM inference returned unsuccessful status.", result.ModelUsed);
+
+            return ComputerUseModelResponse.Ok(
+                result.Content,
+                result.ModelUsed,
+                result.InputTokens + result.OutputTokens,
+                sw.ElapsedMilliseconds);
         }
         catch (OperationCanceledException)
         {
@@ -118,176 +223,11 @@ call_user() # Ask user for assistance if unsolvable or requires human input.
         }
     }
 
-    private async Task<ComputerUseModelResponse> InvokeOpenAiCompatibleAsync(
-        ComputerUseModelRequest request,
-        string modelId,
-        Stopwatch sw,
-        CancellationToken ct)
-    {
-        // Check endpoint configuration from environment or defaults
-        string endpoint = Environment.GetEnvironmentVariable("SPARK_VLM_ENDPOINT")
-            ?? Environment.GetEnvironmentVariable("OPENAI_BASE_URL")
-            ?? "https://api.openai.com/v1/chat/completions";
-
-        if (!endpoint.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
-        {
-            endpoint = endpoint.TrimEnd('/') + "/chat/completions";
-        }
-
-        string? apiKey = Environment.GetEnvironmentVariable("SPARK_VLM_KEY")
-            ?? Environment.GetEnvironmentVariable("OPENAI_API_KEY")
-            ?? Environment.GetEnvironmentVariable("OPENROUTER_API_KEY");
-
-        using var httpRequest = new HttpRequestMessage(HttpMethod.Post, endpoint);
-        if (!string.IsNullOrEmpty(apiKey))
-        {
-            httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-        }
-
-        // Build messages payload
-        var messages = new List<object>
-        {
-            new { role = "system", content = DefaultSystemPrompt }
-        };
-
-        // Add history summary
-        if (request.HistorySteps.Count > 0)
-        {
-            var historySb = new StringBuilder();
-            historySb.AppendLine("Previous Actions Executed:");
-            foreach (var step in request.HistorySteps)
-            {
-                historySb.AppendLine($"Step {step.StepIndex}: Thought: {step.Thought} -> Action: {step.Action} (Result: {step.ExecutionOutput?.Message})");
-            }
-            messages.Add(new { role = "user", content = historySb.ToString() });
-        }
-
-        // Add current observation with screenshot
-        var userContentList = new List<object>
-        {
-            new { type = "text", text = $"Task: {request.Goal}\nActive Window: {request.ActiveWindowTitle ?? "Unknown"}\nWhat is the next action?" }
-        };
-
-        if (!string.IsNullOrEmpty(request.CurrentScreenshotBase64))
-        {
-            userContentList.Add(new
-            {
-                type = "image_url",
-                image_url = new
-                {
-                    url = $"data:image/png;base64,{request.CurrentScreenshotBase64}",
-                    detail = "high"
-                }
-            });
-        }
-
-        messages.Add(new { role = "user", content = userContentList });
-
-        var body = new
-        {
-            model = modelId,
-            temperature = request.Temperature,
-            max_tokens = request.MaxTokens,
-            messages
-        };
-
-        string jsonPayload = JsonSerializer.Serialize(body);
-        httpRequest.Content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
-
-        var response = await _httpClient.SendAsync(httpRequest, ct).ConfigureAwait(false);
-        string responseString = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-
-        if (!response.IsSuccessStatusCode)
-        {
-            return ComputerUseModelResponse.Fail($"VLM API returned status {response.StatusCode}: {responseString}", modelId);
-        }
-
-        using var doc = JsonDocument.Parse(responseString);
-        var root = doc.RootElement;
-        string completionText = string.Empty;
-        int tokens = 0;
-
-        if (root.TryGetProperty("choices", out var choices) && choices.GetArrayLength() > 0)
-        {
-            var firstChoice = choices[0];
-            if (firstChoice.TryGetProperty("message", out var msg) && msg.TryGetProperty("content", out var cnt))
-            {
-                completionText = cnt.GetString() ?? string.Empty;
-            }
-        }
-
-        if (root.TryGetProperty("usage", out var usage) && usage.TryGetProperty("total_tokens", out var tt))
-        {
-            tokens = tt.GetInt32();
-        }
-
-        sw.Stop();
-        return ComputerUseModelResponse.Ok(completionText, modelId, tokens, sw.ElapsedMilliseconds);
-    }
-
-    private async Task<ComputerUseModelResponse> InvokeOllamaVisionAsync(
-        ComputerUseModelRequest request,
-        string modelId,
-        Stopwatch sw,
-        CancellationToken ct)
-    {
-        string endpoint = Environment.GetEnvironmentVariable("OLLAMA_ENDPOINT") ?? "http://127.0.0.1:11434/api/chat";
-
-        var messages = new List<object>
-        {
-            new { role = "system", content = DefaultSystemPrompt }
-        };
-
-        var images = new List<string>();
-        if (!string.IsNullOrEmpty(request.CurrentScreenshotBase64))
-        {
-            images.Add(request.CurrentScreenshotBase64);
-        }
-
-        messages.Add(new
-        {
-            role = "user",
-            content = $"Task: {request.Goal}\nActive Window: {request.ActiveWindowTitle ?? "Unknown"}\nWhat is the next action?",
-            images = images.Count > 0 ? images : null
-        });
-
-        var body = new
-        {
-            model = modelId,
-            messages,
-            stream = false,
-            options = new { temperature = request.Temperature }
-        };
-
-        using var httpRequest = new HttpRequestMessage(HttpMethod.Post, endpoint);
-        httpRequest.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
-
-        var response = await _httpClient.SendAsync(httpRequest, ct).ConfigureAwait(false);
-        string responseString = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-
-        if (!response.IsSuccessStatusCode)
-        {
-            return ComputerUseModelResponse.Fail($"Ollama returned status {response.StatusCode}: {responseString}", modelId);
-        }
-
-        using var doc = JsonDocument.Parse(responseString);
-        var root = doc.RootElement;
-        string text = string.Empty;
-
-        if (root.TryGetProperty("message", out var msg) && msg.TryGetProperty("content", out var contentProp))
-        {
-            text = contentProp.GetString() ?? string.Empty;
-        }
-
-        sw.Stop();
-        return ComputerUseModelResponse.Ok(text, modelId, 0, sw.ElapsedMilliseconds);
-    }
-
     public void Dispose()
     {
-        if (_ownsHttpClient)
+        if (_ownsInferenceEngine && _inferenceEngine is IDisposable d)
         {
-            _httpClient.Dispose();
+            d.Dispose();
         }
     }
 }

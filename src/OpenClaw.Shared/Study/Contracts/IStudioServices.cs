@@ -12,6 +12,15 @@ public interface IAudioOverviewService
         string? promptInstructions = null,
         string userId = "default",
         CancellationToken ct = default);
+
+    Task<StudyAudioOverview> GenerateAudioOverviewWithOptionsAsync(
+        string notebookId,
+        string? promptInstructions = null,
+        string? modelId = null,
+        string? ttsProvider = null,
+        bool synthesizeAudio = true,
+        string userId = "default",
+        CancellationToken ct = default);
 }
 
 public interface IVideoOverviewService
@@ -30,6 +39,13 @@ public interface IMindMapService
         string? focalTopic = null,
         string userId = "default",
         CancellationToken ct = default);
+
+    Task<string> ExplainMindMapNodeAsync(
+        string mindMapId,
+        string nodeId,
+        string? modelId = null,
+        string userId = "default",
+        CancellationToken ct = default);
 }
 
 public interface IStudyGuideService
@@ -40,6 +56,24 @@ public interface IStudyGuideService
         CancellationToken ct = default);
 
     Task<StudyFaqDocument> GenerateFaqAsync(
+        string notebookId,
+        string userId = "default",
+        CancellationToken ct = default);
+
+    Task<StudyMaterialDocument> GenerateStudyMaterialAsync(
+        string notebookId,
+        StudyMaterialKind materialKind,
+        string? topicFocus = null,
+        string? modelId = null,
+        string userId = "default",
+        CancellationToken ct = default);
+
+    Task<StudyMaterialDocument> SaveStudyMaterialAsync(
+        StudyMaterialDocument material,
+        string userId = "default",
+        CancellationToken ct = default);
+
+    Task<IReadOnlyList<StudyMaterialDocument>> ListStudyMaterialsAsync(
         string notebookId,
         string userId = "default",
         CancellationToken ct = default);
@@ -65,6 +99,21 @@ public interface ISpacedRepetitionService
         int qualityScore0To5,
         string userId = "default",
         CancellationToken ct = default);
+
+    Task<StudyFlashcardDeck> CreateManualFlashcardAsync(
+        string deckId,
+        string front,
+        string back,
+        FlashcardDifficulty difficulty = FlashcardDifficulty.Medium,
+        string? topic = null,
+        string? hint = null,
+        string userId = "default",
+        CancellationToken ct = default);
+
+    Task<IReadOnlyList<StudyFlashcardDeck>> ListFlashcardDecksAsync(
+        string? notebookId = null,
+        string userId = "default",
+        CancellationToken ct = default);
 }
 
 public interface IQuizService
@@ -84,6 +133,29 @@ public interface IQuizService
         CancellationToken ct = default);
 
     Task<StudyQuizDeck> ResetQuizAsync(
+        string deckId,
+        string userId = "default",
+        CancellationToken ct = default);
+
+    Task<StudyQuizDeck> GenerateConfiguredQuizAsync(
+        string notebookId,
+        int questionCount,
+        QuizQuestionType questionType,
+        FlashcardDifficulty difficulty,
+        string? topicFocus = null,
+        int timeLimitSeconds = 0,
+        string? modelId = null,
+        string userId = "default",
+        CancellationToken ct = default);
+
+    Task<StudyQuizDeck> SubmitTextAnswerAsync(
+        string deckId,
+        string questionId,
+        string answerText,
+        string userId = "default",
+        CancellationToken ct = default);
+
+    Task<StudyQuizDeck> RetakeIncorrectQuestionsAsync(
         string deckId,
         string userId = "default",
         CancellationToken ct = default);

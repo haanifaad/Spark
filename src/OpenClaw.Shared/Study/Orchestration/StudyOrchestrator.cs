@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
+using OpenClaw.Shared.Inference;
 using OpenClaw.Shared.Inference.Routing;
 using OpenClaw.Shared.Study.Contracts;
 
@@ -18,19 +19,22 @@ public sealed class StudyOrchestrator : IStudyOrchestrator
     private readonly ISparkModelRouter? _modelRouter;
     private readonly IStudyPermissionManager? _permissionManager;
     private readonly IStudyEventBus? _eventBus;
+    private readonly ISparkInferenceEngine? _inferenceEngine;
 
     public StudyOrchestrator(
         IStudyIntentRouter intentRouter,
         IStudyContextProvider contextProvider,
         ISparkModelRouter? modelRouter = null,
         IStudyPermissionManager? permissionManager = null,
-        IStudyEventBus? eventBus = null)
+        IStudyEventBus? eventBus = null,
+        ISparkInferenceEngine? inferenceEngine = null)
     {
         _intentRouter = intentRouter ?? throw new ArgumentNullException(nameof(intentRouter));
         _contextProvider = contextProvider ?? throw new ArgumentNullException(nameof(contextProvider));
         _modelRouter = modelRouter;
         _permissionManager = permissionManager;
         _eventBus = eventBus;
+        _inferenceEngine = inferenceEngine;
     }
 
     public async Task<StudyInteractionResult> ProcessTurnAsync(
@@ -94,8 +98,34 @@ public sealed class StudyOrchestrator : IStudyOrchestrator
         bool wasFallback = false;
         string generatedContent = string.Empty;
 
-        // 5. Model execution via SPARK Model Router (if configured) or resilient local synthesis
-        if (_modelRouter != null)
+        // 5. Execute via injected ISparkInferenceEngine first, else SPARK Model Router
+        if (_inferenceEngine != null)
+        {
+            try
+            {
+                var comp = await _inferenceEngine.CompleteChatAsync(new SparkInferenceRequest
+                {
+                    TaskCategory = taskCategory,
+                    PrivacyMode = request.EnforceLocalOnly ? SparkModelPrivacyMode.StrictLocalOnly : SparkModelPrivacyMode.Balanced,
+                    ContainsSensitiveLocalData = request.EnforceLocalOnly,
+                    SystemPrompt = $"You are SPARK Study Tutor ({intentDecision.PrimaryIntent}). {(string.IsNullOrWhiteSpace(context.ActiveSyllabusSnippet) ? "" : $"Context: {context.ActiveSyllabusSnippet}")}",
+                    Messages = [new SparkInferenceMessage("user", request.Query)]
+                }, ct).ConfigureAwait(false);
+                if (comp.Success && !string.IsNullOrWhiteSpace(comp.Content))
+                {
+                    generatedContent = comp.Content;
+                    modelName = comp.ModelUsed ?? modelName;
+                }
+            }
+            catch (Exception ex)
+            {
+                wasFallback = true;
+                generatedContent = $"[Study Division Offline Fallback]\n" +
+                                   FormatEducationalResponse(intentDecision.PrimaryIntent, request.Query, context) +
+                                   $"\n\n*(Note: Inference fallback due to: {ex.Message})*";
+            }
+        }
+        else if (_modelRouter != null)
         {
             try
             {
@@ -106,10 +136,19 @@ public sealed class StudyOrchestrator : IStudyOrchestrator
                     routingRequest,
                     async (descriptor, cancellation) =>
                     {
-                        // In Phase 1 foundation: prompt envelope synthesis
-                        await Task.Delay(10, cancellation);
-                        return $"[Study Division Tutor - {intentDecision.PrimaryIntent}]\n" +
-                               $"{FormatEducationalResponse(intentDecision.PrimaryIntent, request.Query, context)}";
+                        var engine = new SparkInferenceEngine();
+                        var comp = await engine.CompleteChatAsync(new SparkInferenceRequest
+                        {
+                            ModelId = descriptor.ModelId,
+                            TaskCategory = taskCategory,
+                            PrivacyMode = routingRequest.PrivacyMode,
+                            ContainsSensitiveLocalData = routingRequest.ContainsSensitiveLocalData,
+                            SystemPrompt = $"You are SPARK Study Tutor ({intentDecision.PrimaryIntent}). {(string.IsNullOrWhiteSpace(context.ActiveSyllabusSnippet) ? "" : $"Context: {context.ActiveSyllabusSnippet}")}",
+                            Messages = [new SparkInferenceMessage("user", request.Query)]
+                        }, cancellation).ConfigureAwait(false);
+                        return comp.Success && !string.IsNullOrWhiteSpace(comp.Content)
+                            ? comp.Content
+                            : FormatEducationalResponse(intentDecision.PrimaryIntent, request.Query, context);
                     },
                     ct);
 

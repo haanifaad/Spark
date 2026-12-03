@@ -23,7 +23,7 @@
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <TextBlock Text="Voice Mode Settings" Style="{StaticResource TitleTextBlockStyle}"/>
                             <Border Background="#2200E5FF" CornerRadius="4" Padding="6,2" VerticalAlignment="Center">
-                                <TextBlock Text="PREFERENCES" FontSize="10" FontWeight="Bold" Foreground="#FF00E5FF"/>
+                                <TextBlock Text="PREFERENCES" FontSize="10" FontWeight="Bold" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
                             </Border>
                         </StackPanel>
                         <TextBlock Text="Configure voice interaction, speech synthesis, language preferences, visual modes, permissions, and memory."
@@ -438,7 +438,7 @@
                             <StackPanel Grid.Row="0" Grid.Column="1" Spacing="4" VerticalAlignment="Center">
                                 <TextBlock Text="Audio Stream Privacy Guarantee" FontWeight="SemiBold" Style="{StaticResource CaptionTextBlockStyle}"/>
                                 <TextBlock Text="Standby microphone audio is analyzed 100% locally on CPU. Audio is NEVER streamed while asleep."
-                                           Style="{StaticResource CaptionTextBlockStyle}" Foreground="#FF00E5FF" TextWrapping="Wrap"/>
+                                           Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" TextWrapping="Wrap"/>
                             </StackPanel>
 
                             <Button Grid.Row="1" Grid.Column="0" Content="Revoke All Permissions" Click="OnRevokePermissionsClicked"/>

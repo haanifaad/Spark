@@ -264,4 +264,186 @@ public sealed class StudyNotebookService : IStudyNotebookService
         }
         return await _dataStore.DeleteStudioArtifactAsync(artifactId, userId, ct);
     }
+
+    public async Task<StudyNotebook> RenameNotebookAsync(
+        string notebookId,
+        string newTitle,
+        string? newDescription = null,
+        string userId = "default",
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(notebookId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(newTitle);
+
+        var notebook = await _dataStore.GetNotebookAsync(notebookId, userId, ct)
+            ?? throw new KeyNotFoundException($"Notebook '{notebookId}' was not found.");
+
+        notebook.Title = newTitle.Trim();
+        if (newDescription != null)
+        {
+            notebook.Description = newDescription.Trim();
+        }
+
+        return await _dataStore.SaveNotebookAsync(notebook, userId, ct);
+    }
+
+    public async Task<StudyNotebook> DuplicateNotebookAsync(
+        string notebookId,
+        string? newTitle = null,
+        string userId = "default",
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(notebookId);
+
+        var original = await _dataStore.GetNotebookAsync(notebookId, userId, ct)
+            ?? throw new KeyNotFoundException($"Notebook '{notebookId}' was not found.");
+
+        var copyTitle = string.IsNullOrWhiteSpace(newTitle) ? $"{original.Title} (Copy)" : newTitle.Trim();
+        var duplicate = new StudyNotebook
+        {
+            Id = "nb-" + Guid.NewGuid().ToString("N")[..12],
+            UserId = userId,
+            Title = copyTitle,
+            Description = original.Description,
+            CourseId = original.CourseId,
+            SourceDocumentIds = original.SourceDocumentIds.ToList(),
+            ActiveSourceIds = original.ActiveSourceIds.ToList(),
+            NoteIds = [],
+            StudioArtifactIds = [],
+            CreatedAtUtc = DateTime.UtcNow,
+            UpdatedAtUtc = DateTime.UtcNow,
+            Metadata = new Dictionary<string, string>(original.Metadata),
+            Settings = original.Settings is null ? null : original.Settings with { }
+        };
+
+        var saved = await _dataStore.SaveNotebookAsync(duplicate, userId, ct);
+
+        // Duplicate notes so user edits remain isolated per notebook
+        var notes = await _dataStore.ListNotebookNotesAsync(notebookId, userId, ct);
+        foreach (var n in notes)
+        {
+            await CreateNoteAsync(saved.Id, n.Title, n.Content, n.PinnedCitations.ToList(), userId, ct);
+        }
+
+        return (await _dataStore.GetNotebookAsync(saved.Id, userId, ct)) ?? saved;
+    }
+
+    public async Task<IReadOnlyList<StudyNotebook>> SearchNotebooksAsync(
+        string query,
+        string userId = "default",
+        CancellationToken ct = default)
+    {
+        var all = await _dataStore.ListNotebooksAsync(userId, ct);
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            return all.OrderByDescending(n => n.UpdatedAtUtc).ToList();
+        }
+
+        var q = query.Trim();
+        return all.Where(n =>
+            n.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+            n.Description.Contains(q, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(n => n.UpdatedAtUtc)
+            .ToList();
+    }
+
+    public async Task<IReadOnlyList<StudyNotebookMessage>> ListNotebookMessagesAsync(
+        string notebookId,
+        string userId = "default",
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(notebookId);
+        return await _dataStore.ListNotebookMessagesAsync(notebookId, userId, ct);
+    }
+
+    public async Task<StudyNotebookMessage> AddNotebookMessageAsync(
+        StudyNotebookMessage message,
+        string userId = "default",
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        return await _dataStore.SaveNotebookMessageAsync(message, userId, ct);
+    }
+
+    public async Task<bool> ClearNotebookMessagesAsync(
+        string notebookId,
+        string userId = "default",
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(notebookId);
+        return await _dataStore.DeleteNotebookMessagesAsync(notebookId, userId, ct);
+    }
+
+    public async Task<string> ExportNotebookMarkdownAsync(
+        string notebookId,
+        string userId = "default",
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(notebookId);
+        var notebook = await _dataStore.GetNotebookAsync(notebookId, userId, ct)
+            ?? throw new KeyNotFoundException($"Notebook '{notebookId}' was not found.");
+
+        var docs = await _dataStore.ListStudyDocumentsAsync(null, userId, ct);
+        var notes = await _dataStore.ListNotebookNotesAsync(notebookId, userId, ct);
+        var artifacts = await _dataStore.ListStudioArtifactsAsync(notebookId, null, userId, ct);
+        var messages = await _dataStore.ListNotebookMessagesAsync(notebookId, userId, ct);
+
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine($"# {notebook.Title}");
+        if (!string.IsNullOrWhiteSpace(notebook.Description))
+        {
+            sb.AppendLine($"> {notebook.Description}");
+        }
+        sb.AppendLine($"*Exported: {DateTime.UtcNow:yyyy-MM-dd HH:mm} UTC*\n");
+
+        sb.AppendLine("## Sources");
+        var sourceLookup = docs.ToDictionary(d => d.Id, StringComparer.OrdinalIgnoreCase);
+        foreach (var id in notebook.SourceDocumentIds)
+        {
+            if (sourceLookup.TryGetValue(id, out var d))
+            {
+                var isActive = notebook.ActiveSourceIds.Contains(id, StringComparer.OrdinalIgnoreCase) ? "Active" : "Inactive";
+                sb.AppendLine($"- **{d.Title}** (`{d.Format}`, {d.PageCount} pages, {isActive})");
+            }
+        }
+        sb.AppendLine();
+
+        if (notes.Count > 0)
+        {
+            sb.AppendLine("## Pinned Notes");
+            foreach (var note in notes)
+            {
+                sb.AppendLine($"### {note.Title}");
+                sb.AppendLine(note.Content);
+                sb.AppendLine();
+            }
+        }
+
+        if (messages.Count > 0)
+        {
+            sb.AppendLine("## Research Conversation");
+            foreach (var msg in messages)
+            {
+                var role = msg.Sender == StudyMessageSender.User ? "Learner" : "SPARK Tutor";
+                sb.AppendLine($"**{role}** ({msg.TimestampUtc:g}):");
+                sb.AppendLine(msg.Content);
+                sb.AppendLine();
+            }
+        }
+
+        if (artifacts.Count > 0)
+        {
+            sb.AppendLine("## Studio Materials & Artifacts");
+            foreach (var art in artifacts)
+            {
+                sb.AppendLine($"### [{art.Kind}] {art.Title}");
+                sb.AppendLine(art.Summary);
+                sb.AppendLine();
+                sb.AppendLine(art.ContentJsonOrMarkdown);
+                sb.AppendLine();
+            }
+        }
+
+        return sb.ToString();
+    }
 }

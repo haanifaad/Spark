@@ -245,9 +245,31 @@ public sealed class StudyExecutionPipeline : IStudyExecutionPipeline
         }
 
         // ══════════════════════════════════════════════════════════════
-        // Step 4: Pedagogical Response Synthesis
+        // Step 4: Pedagogical Response Synthesis (via IStudyTutorService / ISparkInferenceEngine)
         // ══════════════════════════════════════════════════════════════
-        result.FinalResponse = SynthesizeResponse(skill, effectiveTopic, result.ToolResults, result.TeachingMode, result.Language);
+        string? tutorReply = null;
+        try
+        {
+            var session = new StudySession
+            {
+                Id = request.SessionId ?? Guid.NewGuid().ToString("N"),
+                UserId = request.UserId,
+                CourseId = request.CourseId ?? string.Empty,
+                CurrentTopic = effectiveTopic,
+                TeachingMode = result.TeachingMode,
+                Language = result.Language,
+                Level = request.Level ?? EducationLevel.University,
+                StartedAtUtc = DateTime.UtcNow
+            };
+            var msg = await _tutorService.GenerateTutorTurnAsync(session, request.UserInput, ct: ct).ConfigureAwait(false);
+            if (!msg.IsFallback && !string.IsNullOrWhiteSpace(msg.Content))
+                tutorReply = msg.Content;
+        }
+        catch { }
+
+        result.FinalResponse = tutorReply != null
+            ? FormatToolAndTutorResponse(skill, result.ToolResults, result.TeachingMode, tutorReply)
+            : SynthesizeResponse(skill, effectiveTopic, result.ToolResults, result.TeachingMode, result.Language);
 
         sw.Stop();
         result.DurationMs = sw.ElapsedMilliseconds;
@@ -330,6 +352,29 @@ public sealed class StudyExecutionPipeline : IStudyExecutionPipeline
         {
             selectedToolIds.Add("study-progress-reader");
         }
+    }
+
+    private static string FormatToolAndTutorResponse(
+        StudySkillDefinition skill,
+        IReadOnlyList<StudyToolExecutionResult> toolResults,
+        TeachingMode mode,
+        string tutorReply)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine($"**[{skill.Name}]** ({mode} Mode)");
+        sb.AppendLine();
+        foreach (var tr in toolResults.Where(t => t.Success && t.Data != null))
+        {
+            var json = JsonSerializer.Serialize(tr.Data, new JsonSerializerOptions { WriteIndented = true });
+            sb.AppendLine("> [!NOTE]");
+            sb.AppendLine($"> **Tool Executed:** `{tr.ToolId}` ({tr.DurationMs} ms)");
+            sb.AppendLine("```json");
+            sb.AppendLine(json);
+            sb.AppendLine("```");
+            sb.AppendLine();
+        }
+        sb.AppendLine(tutorReply);
+        return sb.ToString();
     }
 
     private static string SynthesizeResponse(

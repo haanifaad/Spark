@@ -172,12 +172,14 @@ public sealed class VoiceService : IAsyncDisposable
         _pipelineMuteRegistration = _playbackMute.RegisterCapture(muted => pipeline.IsMuted = muted);
         WirePipelineEvents(pipeline);
 
+        var sileroPath = System.IO.Path.Combine(SettingsManager.SettingsDirectoryPath, SileroVadModelManifest.FileName);
         var options = new AudioPipelineOptions
         {
             ModelPath = _modelManager.GetModelPath(_settings.SttModelName),
             Language = _settings.SttLanguage,
             SilenceTimeoutSeconds = 30, // For PTT, don't auto-stop on silence
-            VadThreshold = 0.5f
+            VadThreshold = 0.5f,
+            SileroVadModelPath = System.IO.File.Exists(sileroPath) ? sileroPath : null
         };
 
         try
@@ -216,12 +218,14 @@ public sealed class VoiceService : IAsyncDisposable
         _pipelineMuteRegistration = _playbackMute.RegisterCapture(muted => pipeline.IsMuted = muted);
         WirePipelineEvents(pipeline);
 
+        var sileroPath = System.IO.Path.Combine(SettingsManager.SettingsDirectoryPath, SileroVadModelManifest.FileName);
         var options = new AudioPipelineOptions
         {
             ModelPath = _modelManager.GetModelPath(_settings.SttModelName),
             Language = _settings.SttLanguage,
             SilenceTimeoutSeconds = _settings.SttSilenceTimeout,
-            VadThreshold = 0.5f
+            VadThreshold = 0.5f,
+            SileroVadModelPath = System.IO.File.Exists(sileroPath) ? sileroPath : null
         };
 
         try

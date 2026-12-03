@@ -295,6 +295,48 @@ public sealed class ComputerUseEngine : IComputerUseEngine
             _eventHub.PublishSessionStatus(session);
             return step;
         }
+        finally
+        {
+            _operator.ReleaseAllModifierKeys();
+        }
+    }
+
+    /// <summary>
+    /// Implements Anthropic computer_toolset fail-fast turn contract: if action i fails,
+    /// skip all subsequent actions in the turn cleanly without dropping tool_result pairing.
+    /// </summary>
+    public async Task<IReadOnlyList<ActionExecutionOutput>> ExecuteTurnActionsFailFastAsync(
+        IReadOnlyList<ComputerUseAction> actions,
+        int screenWidth,
+        int screenHeight,
+        double scaleFactor,
+        CancellationToken ct = default)
+    {
+        var results = new List<ActionExecutionOutput>(actions.Count);
+        bool failed = false;
+
+        try
+        {
+            foreach (var action in actions)
+            {
+                if (failed || ct.IsCancellationRequested)
+                {
+                    results.Add(ActionExecutionOutput.Fail("Not executed: an earlier computer action in this turn failed."));
+                    continue;
+                }
+
+                var output = await _operator.ExecuteAsync(action, screenWidth, screenHeight, scaleFactor, ct).ConfigureAwait(false);
+                results.Add(output);
+                if (!output.Success)
+                    failed = true;
+            }
+        }
+        finally
+        {
+            _operator.ReleaseAllModifierKeys();
+        }
+
+        return results;
     }
 
     public async Task RunSessionLoopAsync(string sessionId, CancellationToken ct = default)

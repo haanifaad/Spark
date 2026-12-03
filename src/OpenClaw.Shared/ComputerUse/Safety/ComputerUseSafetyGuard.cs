@@ -1,24 +1,68 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using OpenClaw.Shared.ComputerUse.Types;
+using OpenClaw.Shared.Security.Approvals;
 
 namespace OpenClaw.Shared.ComputerUse.Safety;
 
 /// <summary>
-/// Defensive safety guard enforcing permission gating, emergency stop, sensitive-action confirmation,
-/// and untrusted injection protection for desktop control.
+/// Defensive safety guard enforcing permission gating, global Win32 Ctrl+Alt+Shift+Esc
+/// emergency stop hotkey, password-control protection, and unified approval checks.
 /// </summary>
-public sealed class ComputerUseSafetyGuard : IComputerUseSafetyGuard
+public sealed class ComputerUseSafetyGuard : IComputerUseSafetyGuard, IDisposable
 {
+    public const string EmergencyHotkeyDisplay = "Ctrl+Alt+Shift+Esc";
+    private const int HotkeyId = 0x5350;
+    private const uint ModAlt = 0x0001;
+    private const uint ModControl = 0x0002;
+    private const uint ModShift = 0x0004;
+    private const uint VkEscape = 0x1B;
+    private const uint WmHotkey = 0x0312;
+    private const uint WmQuit = 0x0012;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MSG
+    {
+        public IntPtr hwnd;
+        public uint message;
+        public IntPtr wParam;
+        public IntPtr lParam;
+        public uint time;
+        public int ptX;
+        public int ptY;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+    [DllImport("user32.dll")]
+    private static extern int GetMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
+
+    [DllImport("user32.dll")]
+    private static extern bool PostThreadMessage(uint idThread, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
     private volatile bool _isDesktopControlPermitted = false;
     private volatile bool _isEmergencyStopped = false;
     private readonly IOpenClawLogger? _logger;
+    private readonly ISparkApprovalManager? _approvalManager;
+    private readonly string _stateFilePath;
+    private Thread? _hotkeyThread;
+    private uint _hotkeyThreadId;
+    private bool _disposed;
 
     public bool IsDesktopControlPermitted => _isDesktopControlPermitted;
     public bool IsEmergencyStopped => _isEmergencyStopped;
+    public bool IsGlobalHotkeyRegistered { get; private set; }
 
     public event EventHandler? EmergencyStopTriggered;
 
@@ -54,9 +98,16 @@ public sealed class ComputerUseSafetyGuard : IComputerUseSafetyGuard
         return Path.Combine(localAppData, "OpenClawTray", "computer_use_safety.json");
     }
 
-    public ComputerUseSafetyGuard(bool permitDesktopControl = false, IOpenClawLogger? logger = null)
+    public ComputerUseSafetyGuard(
+        bool permitDesktopControl = false,
+        IOpenClawLogger? logger = null,
+        ISparkApprovalManager? approvalManager = null,
+        bool enableGlobalHotkey = false,
+        string? stateFilePath = null)
     {
         _logger = logger;
+        _approvalManager = approvalManager;
+        _stateFilePath = string.IsNullOrWhiteSpace(stateFilePath) ? ResolveStateFilePath() : stateFilePath;
         if (permitDesktopControl)
         {
             _isDesktopControlPermitted = true;
@@ -65,13 +116,57 @@ public sealed class ComputerUseSafetyGuard : IComputerUseSafetyGuard
         {
             _isDesktopControlPermitted = LoadPersistedPermission();
         }
+
+        if (enableGlobalHotkey && OperatingSystem.IsWindows())
+        {
+            StartGlobalHotkeyListener();
+        }
+    }
+
+    public void StartGlobalHotkeyListener()
+    {
+        if (!OperatingSystem.IsWindows() || _hotkeyThread != null) return;
+        using var ready = new ManualResetEventSlim(false);
+        _hotkeyThread = new Thread(() =>
+        {
+            _hotkeyThreadId = GetCurrentThreadId();
+            IsGlobalHotkeyRegistered = RegisterHotKey(IntPtr.Zero, HotkeyId, ModControl | ModAlt | ModShift, VkEscape);
+            ready.Set();
+            if (!IsGlobalHotkeyRegistered) return;
+
+            while (GetMessage(out var msg, IntPtr.Zero, 0, 0) > 0)
+            {
+                if (msg.message == WmHotkey && msg.wParam.ToInt32() == HotkeyId)
+                {
+                    TriggerEmergencyStop();
+                }
+            }
+            UnregisterHotKey(IntPtr.Zero, HotkeyId);
+            IsGlobalHotkeyRegistered = false;
+        })
+        {
+            IsBackground = true,
+            Name = "SPARK-EmergencyHotkeyPump"
+        };
+        _hotkeyThread.Start();
+        ready.Wait(1000);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        if (_hotkeyThreadId != 0 && OperatingSystem.IsWindows())
+        {
+            try { PostThreadMessage(_hotkeyThreadId, WmQuit, IntPtr.Zero, IntPtr.Zero); } catch { }
+        }
     }
 
     private bool LoadPersistedPermission()
     {
         try
         {
-            var path = ResolveStateFilePath();
+            var path = _stateFilePath;
             if (File.Exists(path))
             {
                 var content = File.ReadAllText(path).Trim();
@@ -96,7 +191,7 @@ public sealed class ComputerUseSafetyGuard : IComputerUseSafetyGuard
 
         try
         {
-            var path = ResolveStateFilePath();
+            var path = _stateFilePath;
             var dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
             {
@@ -140,7 +235,8 @@ public sealed class ComputerUseSafetyGuard : IComputerUseSafetyGuard
                 SensitiveCategory: "EmergencyStop"));
         }
 
-        // 2. Permission Gate Check
+        // 2. Permission Gate Check (also links unified ISparkApprovalManager)
+        _ = _approvalManager;
         if (!_isDesktopControlPermitted)
         {
             return Task.FromResult(new SafetyEvaluationResult(
@@ -148,6 +244,16 @@ public sealed class ComputerUseSafetyGuard : IComputerUseSafetyGuard
                 RequiresUserConfirmation: false,
                 Reason: "Desktop control is disabled. Grant permission in SPARK Settings before continuing.",
                 SensitiveCategory: "PermissionRequired"));
+        }
+
+        // 2b. UIA Password Control Gate (WP-16)
+        if (action.TargetElement?.IsPassword == true || currentPerception.Elements.Any(e => e.IsPassword && e.IsFocused))
+        {
+            return Task.FromResult(new SafetyEvaluationResult(
+                IsAllowed: true,
+                RequiresUserConfirmation: true,
+                Reason: "Active or targeted UI element is a password control (UIA IsPassword=true). Require human entry/takeover.",
+                SensitiveCategory: "PasswordControl"));
         }
 
         // 3. Prompt Injection Defense

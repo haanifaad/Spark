@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Threading;
@@ -349,7 +351,7 @@ public sealed class StudyDatabaseMigrations
                 PageCount: 5,
                 CharacterCount: 4200,
                 Status: DocumentProcessingStatus.Indexed,
-                Sha256Checksum: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                Sha256Checksum: Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("Algorithms & Complexity Primer: Asymptotic Complexity & Big O; Divide and Conquer: QuickSort & MergeSort"))).ToLowerInvariant(),
                 CreatedAtUtc: DateTime.UtcNow,
                 ProcessedAtUtc: DateTime.UtcNow,
                 Metadata: new Dictionary<string, string> { ["domain"] = "Computer Science", ["level"] = "University" }

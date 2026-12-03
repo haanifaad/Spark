@@ -1,69 +1,64 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using OpenClaw.Shared.Security;
 
 namespace OpenClaw.Shared.VoiceMode;
 
 /// <summary>
-/// Production-grade AES-256-GCM encrypted credential vault for Voice Mode capabilities.
-/// Enforces absolute isolation between Hearing, Thinking, Speaking, Background, and Coding keys.
+/// Production credential store for Voice Mode capabilities backed by DPAPI
+/// <see cref="SparkCredentialVault"/> with capability-scoped key isolation
+/// (<c>voicemode:hearing</c>, <c>voicemode:thinking</c>, <c>voicemode:speaking</c>, etc.).
 /// </summary>
 public sealed class VoiceModeCredentialStore : IVoiceModeCredentialStore
 {
-    private readonly string _storageDirectory;
-    private readonly string _keyFilePath;
-    private readonly string _vaultFilePath;
+    private readonly SparkCredentialVault _vault;
+    private readonly string? _legacyStorageDirectory;
     private readonly SemaphoreSlim _lock = new(1, 1);
-    private readonly byte[] _masterKey;
 
-    public VoiceModeCredentialStore(string? baseDirectory = null)
+    public VoiceModeCredentialStore(SparkCredentialVault vault)
     {
-        var root = baseDirectory ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "OpenClaw",
-            "security",
-            "voicemode");
-
-        _storageDirectory = root;
-        Directory.CreateDirectory(_storageDirectory);
-        _keyFilePath = Path.Combine(_storageDirectory, ".master.key");
-        _vaultFilePath = Path.Combine(_storageDirectory, "credentials.vault");
-
-        _masterKey = InitializeMasterKey();
+        _vault = vault ?? throw new ArgumentNullException(nameof(vault));
     }
 
-    private byte[] InitializeMasterKey()
+    public VoiceModeCredentialStore(string? baseDirectory = null, SparkCredentialVault? vault = null)
     {
-        if (File.Exists(_keyFilePath))
+        if (vault != null)
         {
-            try
-            {
-                var existing = File.ReadAllBytes(_keyFilePath);
-                if (existing.Length == 32)
-                {
-                    return existing;
-                }
-            }
-            catch { }
+            _vault = vault;
         }
-
-        var newKey = new byte[32];
-        RandomNumberGenerator.Fill(newKey);
-        File.WriteAllBytes(_keyFilePath, newKey);
-        try
+        else if (!string.IsNullOrWhiteSpace(baseDirectory))
         {
-            File.SetAttributes(_keyFilePath, FileAttributes.Hidden | FileAttributes.System);
+            Directory.CreateDirectory(baseDirectory);
+            _vault = new SparkCredentialVault(baseDirectory);
+            _legacyStorageDirectory = baseDirectory;
         }
-        catch { }
-        return newKey;
+        else
+        {
+            _vault = SparkCredentialVault.Default;
+            _legacyStorageDirectory = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "OpenClaw",
+                "security",
+                "voicemode");
+        }
     }
 
-    private static string GetCapabilityKey(VoiceCapabilityKind capability) => capability switch
+    private static string GetVaultKeyName(VoiceCapabilityKind capability) => capability switch
+    {
+        VoiceCapabilityKind.Hearing => "voicemode:hearing",
+        VoiceCapabilityKind.Thinking => "voicemode:thinking",
+        VoiceCapabilityKind.Speaking => "voicemode:speaking",
+        VoiceCapabilityKind.Background => "voicemode:background",
+        VoiceCapabilityKind.Coding => "voicemode:coding",
+        _ => "voicemode:" + capability.ToString().ToLowerInvariant()
+    };
+
+    private static string GetLegacyKeyName(VoiceCapabilityKind capability) => capability switch
     {
         VoiceCapabilityKind.Hearing => "hearing_api_key",
         VoiceCapabilityKind.Thinking => "thinking_api_key",
@@ -75,19 +70,19 @@ public sealed class VoiceModeCredentialStore : IVoiceModeCredentialStore
 
     public async Task SetApiKeyAsync(VoiceCapabilityKind capability, string apiKey, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(apiKey))
-        {
-            await ClearApiKeyAsync(capability, ct).ConfigureAwait(false);
-            return;
-        }
-
-        var keyName = GetCapabilityKey(capability);
+        var vaultKey = GetVaultKeyName(capability);
         await _lock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var vault = await ReadVaultUnsafeAsync(ct).ConfigureAwait(false);
-            vault[keyName] = apiKey.Trim();
-            await WriteVaultUnsafeAsync(vault, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(apiKey))
+            {
+                _vault.SetApiKey(vaultKey, string.Empty);
+            }
+            else
+            {
+                _vault.SetApiKey(vaultKey, apiKey.Trim());
+            }
         }
         finally
         {
@@ -97,12 +92,24 @@ public sealed class VoiceModeCredentialStore : IVoiceModeCredentialStore
 
     public async Task<string?> GetApiKeyAsync(VoiceCapabilityKind capability, CancellationToken ct = default)
     {
-        var keyName = GetCapabilityKey(capability);
+        var vaultKey = GetVaultKeyName(capability);
         await _lock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var vault = await ReadVaultUnsafeAsync(ct).ConfigureAwait(false);
-            return vault.TryGetValue(keyName, out var key) && !string.IsNullOrWhiteSpace(key) ? key : null;
+            ct.ThrowIfCancellationRequested();
+            var value = _vault.GetApiKey(vaultKey);
+            if (!string.IsNullOrWhiteSpace(value))
+                return value;
+
+            // One-time migration from legacy AES file if present
+            var migrated = await TryReadLegacyKeyUnsafeAsync(capability, ct).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(migrated))
+            {
+                _vault.SetApiKey(vaultKey, migrated);
+                return migrated;
+            }
+
+            return null;
         }
         finally
         {
@@ -110,23 +117,8 @@ public sealed class VoiceModeCredentialStore : IVoiceModeCredentialStore
         }
     }
 
-    public async Task ClearApiKeyAsync(VoiceCapabilityKind capability, CancellationToken ct = default)
-    {
-        var keyName = GetCapabilityKey(capability);
-        await _lock.WaitAsync(ct).ConfigureAwait(false);
-        try
-        {
-            var vault = await ReadVaultUnsafeAsync(ct).ConfigureAwait(false);
-            if (vault.Remove(keyName))
-            {
-                await WriteVaultUnsafeAsync(vault, ct).ConfigureAwait(false);
-            }
-        }
-        finally
-        {
-            _lock.Release();
-        }
-    }
+    public Task ClearApiKeyAsync(VoiceCapabilityKind capability, CancellationToken ct = default)
+        => SetApiKeyAsync(capability, string.Empty, ct);
 
     public async Task<bool> HasApiKeyAsync(VoiceCapabilityKind capability, CancellationToken ct = default)
     {
@@ -139,65 +131,42 @@ public sealed class VoiceModeCredentialStore : IVoiceModeCredentialStore
         if (string.IsNullOrWhiteSpace(rawKey)) return string.Empty;
         var trimmed = rawKey.Trim();
         if (trimmed.Length <= 8) return "••••••••";
-        var prefix = trimmed[..4];
-        var suffix = trimmed[^4..];
-        return $"{prefix}...••••{suffix}";
+        return $"{trimmed[..4]}...••••{trimmed[^4..]}";
     }
 
-    private async Task<Dictionary<string, string>> ReadVaultUnsafeAsync(CancellationToken ct)
+    private async Task<string?> TryReadLegacyKeyUnsafeAsync(VoiceCapabilityKind capability, CancellationToken ct)
     {
-        if (!File.Exists(_vaultFilePath))
-        {
-            return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        }
+        if (string.IsNullOrWhiteSpace(_legacyStorageDirectory))
+            return null;
+
+        var keyPath = Path.Combine(_legacyStorageDirectory, ".master.key");
+        var vaultPath = Path.Combine(_legacyStorageDirectory, "credentials.vault");
+        if (!File.Exists(keyPath) || !File.Exists(vaultPath))
+            return null;
 
         try
         {
-            var encryptedBytes = await File.ReadAllBytesAsync(_vaultFilePath, ct).ConfigureAwait(false);
-            if (encryptedBytes.Length < 12 + 16)
-            {
-                return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            }
+            var masterKey = await File.ReadAllBytesAsync(keyPath, ct).ConfigureAwait(false);
+            var encryptedBytes = await File.ReadAllBytesAsync(vaultPath, ct).ConfigureAwait(false);
+            if (masterKey.Length != 32 || encryptedBytes.Length < 28)
+                return null;
 
             var nonce = encryptedBytes.AsSpan(0, 12);
             var tag = encryptedBytes.AsSpan(12, 16);
             var cipherText = encryptedBytes.AsSpan(28);
             var plainBytes = new byte[cipherText.Length];
 
-            using var aesGcm = new AesGcm(_masterKey, 16);
+            using var aesGcm = new AesGcm(masterKey, 16);
             aesGcm.Decrypt(nonce, cipherText, tag, plainBytes);
-
-            var json = Encoding.UTF8.GetString(plainBytes);
-            return JsonSerializer.Deserialize<Dictionary<string, string>>(json)
-                ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var map = JsonSerializer.Deserialize<System.Collections.Generic.Dictionary<string, string>>(Encoding.UTF8.GetString(plainBytes));
+            if (map != null && map.TryGetValue(GetLegacyKeyName(capability), out var val) && !string.IsNullOrWhiteSpace(val))
+                return val.Trim();
         }
         catch
         {
-            return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            // Ignore corrupt legacy vault
         }
-    }
 
-    private async Task WriteVaultUnsafeAsync(Dictionary<string, string> vault, CancellationToken ct)
-    {
-        var json = JsonSerializer.Serialize(vault);
-        var plainBytes = Encoding.UTF8.GetBytes(json);
-
-        var nonce = new byte[12];
-        RandomNumberGenerator.Fill(nonce);
-
-        var tag = new byte[16];
-        var cipherText = new byte[plainBytes.Length];
-
-        using var aesGcm = new AesGcm(_masterKey, 16);
-        aesGcm.Encrypt(nonce, plainBytes, cipherText, tag);
-
-        var encryptedPayload = new byte[12 + 16 + cipherText.Length];
-        Buffer.BlockCopy(nonce, 0, encryptedPayload, 0, 12);
-        Buffer.BlockCopy(tag, 0, encryptedPayload, 12, 16);
-        Buffer.BlockCopy(cipherText, 0, encryptedPayload, 28, cipherText.Length);
-
-        var tmpPath = _vaultFilePath + ".tmp";
-        await File.WriteAllBytesAsync(tmpPath, encryptedPayload, ct).ConfigureAwait(false);
-        File.Move(tmpPath, _vaultFilePath, overwrite: true);
+        return null;
     }
 }

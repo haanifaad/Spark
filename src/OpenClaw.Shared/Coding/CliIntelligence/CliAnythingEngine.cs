@@ -8,18 +8,22 @@ using System.Threading;
 using System.Threading.Tasks;
 using OpenClaw.Shared.Coding.Permissions;
 using OpenClaw.Shared.Coding.Terminal;
+using OpenClaw.Shared.Inference;
+using OpenClaw.Shared.Tools;
 
 namespace OpenClaw.Shared.Coding.CliIntelligence;
 
 /// <summary>
 /// Autonomous CLI intelligence and command execution engine based on CLI Anything.
-/// Manages software harness registries, translates natural-language to CLI recipes,
-/// enforces safety guardrails, and maintains an auditable execution history.
+/// Manages software harness registries with honest binary probing, 7-phase harness generation,
+/// SKILL.md dynamic registration into ISparkToolRegistry, and ConPTY execution.
 /// </summary>
 public sealed class CliAnythingEngine
 {
     private readonly CodingTerminalEngine _terminalEngine;
     private readonly CodingPermissionManager _permissionManager;
+    private readonly ISparkToolRegistry? _toolRegistry;
+    private readonly ISparkInferenceEngine? _inferenceEngine;
     private readonly List<CliHarnessEntry> _harnessRegistry = new();
     private readonly List<CliExecutionRecord> _executionHistory = new();
 
@@ -28,12 +32,61 @@ public sealed class CliAnythingEngine
 
     public event EventHandler<CliExecutionRecord>? CommandExecuting;
     public event EventHandler<CliExecutionRecord>? CommandCompleted;
+    public event EventHandler? CatalogUpdated;
 
-    public CliAnythingEngine(string workspaceRoot, CodingPermissionManager? permissionManager = null)
+    public CliAnythingEngine(
+        string workspaceRoot,
+        CodingPermissionManager? permissionManager = null,
+        ISparkToolRegistry? toolRegistry = null,
+        ISparkInferenceEngine? inferenceEngine = null)
     {
         _terminalEngine = new CodingTerminalEngine(workspaceRoot);
         _permissionManager = permissionManager ?? new CodingPermissionManager();
+        _toolRegistry = toolRegistry;
+        _inferenceEngine = inferenceEngine;
         PopulateHarnessRegistry();
+    }
+
+    public async Task<IReadOnlyList<CliHarnessEntry>> ProbeCatalogAsync(
+        string? customHarnessesRoot = null,
+        bool queryVersion = false,
+        CancellationToken ct = default)
+    {
+        var probed = await CliCatalogProber.ProbeAllAsync(
+            SparkCliHubCatalog.Harnesses,
+            customHarnessesRoot,
+            queryVersion,
+            ct).ConfigureAwait(false);
+
+        lock (_harnessRegistry)
+        {
+            _harnessRegistry.Clear();
+            _harnessRegistry.AddRange(probed);
+        }
+
+        if (_toolRegistry != null)
+        {
+            var loader = new CliSkillLoader(_toolRegistry, customHarnessesRoot);
+            await loader.ScanAndRegisterAllAsync(ct).ConfigureAwait(false);
+        }
+
+        CatalogUpdated?.Invoke(this, EventArgs.Empty);
+        return probed;
+    }
+
+    public async Task<CliHarnessBuildResult> GenerateHarnessAsync(
+        CliGenerationRequest req,
+        IProgress<CliGenerationPhaseEvent>? progress = null,
+        CancellationToken ct = default)
+    {
+        var registry = _toolRegistry ?? new SparkToolRegistry();
+        var generator = new CliAnythingHarnessGenerator(registry, _inferenceEngine, req.HarnessOutputRoot);
+        var result = await generator.GenerateHarnessAsync(req, progress, ct).ConfigureAwait(false);
+        if (result.Success)
+        {
+            await ProbeCatalogAsync(req.HarnessOutputRoot, queryVersion: false, ct).ConfigureAwait(false);
+        }
+        return result;
     }
 
     /// <summary>
@@ -197,20 +250,38 @@ public sealed class CliAnythingEngine
     /// </summary>
     public IReadOnlyList<CliMatrixEntry> Matrices => SparkCliHubCatalog.Matrices;
 
-    /// <summary>
-    /// Searches the built-in CLI Hub catalog.
-    /// </summary>
-    public IReadOnlyList<CliHarnessEntry> SearchHarnesses(string? query) => SparkCliHubCatalog.Search(query);
+    public IReadOnlyList<CliHarnessEntry> SearchHarnesses(string? query)
+    {
+        lock (_harnessRegistry)
+        {
+            if (string.IsNullOrWhiteSpace(query)) return _harnessRegistry.ToList();
+            var q = query.Trim().ToLowerInvariant();
+            return _harnessRegistry.Where(h =>
+                h.Name.ToLowerInvariant().Contains(q) ||
+                h.DisplayName.ToLowerInvariant().Contains(q) ||
+                h.Category.ToLowerInvariant().Contains(q) ||
+                h.Description.ToLowerInvariant().Contains(q) ||
+                h.EntryPoint.ToLowerInvariant().Contains(q)).ToList();
+        }
+    }
 
-    /// <summary>
-    /// Filters harnesses by category.
-    /// </summary>
-    public IReadOnlyList<CliHarnessEntry> FilterByCategory(string category) => SparkCliHubCatalog.FindByCategory(category);
+    public IReadOnlyList<CliHarnessEntry> FilterByCategory(string category)
+    {
+        lock (_harnessRegistry)
+        {
+            if (string.IsNullOrWhiteSpace(category)) return _harnessRegistry.ToList();
+            return _harnessRegistry.Where(h => string.Equals(h.Category, category.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+    }
 
-    /// <summary>
-    /// Filters harnesses by capability matrix.
-    /// </summary>
-    public IReadOnlyList<CliHarnessEntry> FilterByMatrix(string matrixId) => SparkCliHubCatalog.FindByMatrix(matrixId);
+    public IReadOnlyList<CliHarnessEntry> FilterByMatrix(string matrixId)
+    {
+        lock (_harnessRegistry)
+        {
+            if (string.IsNullOrWhiteSpace(matrixId)) return _harnessRegistry.ToList();
+            return _harnessRegistry.Where(h => h.MatrixTags.Any(m => string.Equals(m, matrixId.Trim(), StringComparison.OrdinalIgnoreCase))).ToList();
+        }
+    }
 
     private void PopulateHarnessRegistry()
     {

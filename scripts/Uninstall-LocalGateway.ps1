@@ -82,11 +82,14 @@ function Start-BoundedProcess {
     $psi.FileName = $FilePath
     $psi.Arguments = $Arguments
     $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.CreateNoWindow = $true
 
     $process = [System.Diagnostics.Process]::Start($psi)
+    # Close stdin immediately so inbox wsl.exe stubs never block waiting for interactive input.
+    try { $process.StandardInput.Close() } catch {}
     # Begin both reads before waiting so a full pipe buffer cannot deadlock us.
     $stdout = $process.StandardOutput.ReadToEndAsync()
     $stderr = $process.StandardError.ReadToEndAsync()
@@ -867,10 +870,10 @@ try {
     }
 
     $listResult = Invoke-Wsl -Arguments @('--list', '--quiet')
-    if ($listResult.ExitCode -eq 0 -and -not (Test-DistroListed $listResult.Output)) {
-        Write-GatewayLog "WSL distro '$DistroName' is not registered; removing stale gateway directory if present."
+    if (($listResult.ExitCode -eq 0 -and -not (Test-DistroListed $listResult.Output)) -or (Test-DistroNotFound $listResult.Output)) {
+        Write-GatewayLog "WSL distro '$DistroName' is not registered (or WSL is not installed); removing stale gateway directory if present."
         Remove-GatewayDirectory
-        Complete-GatewayCleanup -Message "Local WSL gateway '$DistroName' was already unregistered."
+        Complete-GatewayCleanup -Message "Local WSL gateway '$DistroName' was already unregistered or WSL is not installed."
     }
 
     $terminateResult = Invoke-Wsl -Arguments @('--terminate', $DistroName)

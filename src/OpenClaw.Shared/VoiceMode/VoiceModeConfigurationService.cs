@@ -157,10 +157,23 @@ public sealed class VoiceModeConfigurationService : IVoiceModeConfigurationServi
 
         try
         {
-            // EdgeTTS, Kokoro, System SAPI do not require cloud API keys
+            // Clean-room MIT gate: reject LGPL-3.0 edge-tts cleanly
             if (provider.Equals("EdgeTTS", StringComparison.OrdinalIgnoreCase) ||
+                provider.Equals("edge-tts", StringComparison.OrdinalIgnoreCase))
+            {
+                sw.Stop();
+                return new VoiceCapabilityTestResult(
+                    false,
+                    "EdgeTTS is excluded from SPARK (LGPL-3.0 compliance). Use Kokoro, Piper, or Windows TTS.",
+                    sw.ElapsedMilliseconds,
+                    DateTime.UtcNow);
+            }
+
+            // Local / built-in engines require no cloud API key
+            if (provider.Equals("Kokoro", StringComparison.OrdinalIgnoreCase) ||
+                provider.Equals("Piper", StringComparison.OrdinalIgnoreCase) ||
+                provider.Equals("Windows", StringComparison.OrdinalIgnoreCase) ||
                 provider.Equals("System", StringComparison.OrdinalIgnoreCase) ||
-                provider.Equals("Kokoro", StringComparison.OrdinalIgnoreCase) ||
                 provider.Equals("Local", StringComparison.OrdinalIgnoreCase))
             {
                 sw.Stop();

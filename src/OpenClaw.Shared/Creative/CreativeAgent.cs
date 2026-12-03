@@ -77,7 +77,19 @@ public sealed class CreativeAgent
     public static CreativeAgent Instance => s_instance.Value;
 
     private readonly ConcurrentBag<CreativeAuditRecord> _auditLog = new();
+    private readonly ConcurrentDictionary<string, (string Prompt, string AppId, CreativeSkillEntry Skill, string Model)> _pendingApprovals = new(StringComparer.OrdinalIgnoreCase);
+    private ISparkInferenceEngine? _inferenceEngine;
     private string _currentModel = "Auto (Smart Creative Router)";
+
+    public CreativeAgent(ISparkInferenceEngine? inferenceEngine = null)
+    {
+        _inferenceEngine = inferenceEngine;
+    }
+
+    public void AttachInferenceEngine(ISparkInferenceEngine engine)
+    {
+        _inferenceEngine = engine ?? throw new ArgumentNullException(nameof(engine));
+    }
 
     public string CurrentModel
     {
@@ -208,6 +220,7 @@ public sealed class CreativeAgent
 
         if (tier >= CreativePermissionTier.Tier3_HighImpact)
         {
+            _pendingApprovals[taskId] = (prompt, appId, matchedSkill, selectedModel);
             result.State = CreativeAgentExecutionState.WaitingForApproval;
             result.RequiresApproval = true;
             result.ApprovalPrompt = $"High-impact operation detected: {prompt}. Do you authorize {appName} to execute this action?";
@@ -221,45 +234,87 @@ public sealed class CreativeAgent
             return result;
         }
 
-        // Execute workflow
+        // Execute workflow cleanly through ISparkInferenceEngine + CreativeMcpGateway
         result.State = CreativeAgentExecutionState.Executing;
+        return await ExecuteApprovedPlanAsync(result, prompt, appId, app, matchedSkill, selectedModel, tier, approvedByUser: true, cancellationToken).ConfigureAwait(false);
+    }
 
+    public async Task<CreativeAgentResult> ApprovePendingTaskAsync(string taskId, CancellationToken cancellationToken = default)
+    {
+        if (!_pendingApprovals.TryRemove(taskId, out var pending))
+            throw new KeyNotFoundException($"No pending approval task '{taskId}' found.");
+
+        CreativeAppRegistry.TryGetApplication(pending.AppId, out var app);
+        var result = new CreativeAgentResult
+        {
+            TaskId = taskId,
+            TargetApplication = app?.DisplayName ?? pending.AppId,
+            SelectedModel = pending.Model,
+            MatchedSkillId = pending.Skill.Id,
+            State = CreativeAgentExecutionState.Executing,
+            ResponseText = string.Empty
+        };
+
+        return await ExecuteApprovedPlanAsync(result, pending.Prompt, pending.AppId, app, pending.Skill, pending.Model, CreativePermissionTier.Tier3_HighImpact, approvedByUser: true, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<CreativeAgentResult> ExecuteApprovedPlanAsync(
+        CreativeAgentResult result,
+        string prompt,
+        string appId,
+        CreativeAppDescriptor? app,
+        CreativeSkillEntry matchedSkill,
+        string selectedModel,
+        CreativePermissionTier tier,
+        bool approvedByUser,
+        CancellationToken cancellationToken)
+    {
+        var appName = app?.DisplayName ?? appId;
         var opName = $"{appId}.{matchedSkill.SkillId}";
         result.OperationsExecuted.Add(opName);
 
         string generatedContent = string.Empty;
         string effectiveModel = selectedModel;
+        bool succeeded = false;
 
         try
         {
+            var mcpRes = await CreativeMcpGateway.Instance.InvokeToolAsync(
+                $"{appId}_modify_element",
+                new Dictionary<string, object?> { ["prompt"] = prompt, ["skill"] = matchedSkill.SkillId },
+                cancellationToken).ConfigureAwait(false);
+
+            var engine = _inferenceEngine ?? new SparkInferenceEngine();
             var requestedModel = !string.IsNullOrWhiteSpace(_currentModel) && !_currentModel.StartsWith("Auto", StringComparison.OrdinalIgnoreCase)
                 ? _currentModel
-                : "qwen2.5-coder:7b";
+                : null;
 
-            using var ollama = new OllamaInferenceBackend();
-            var systemPrompt = $"You are SPARK {appName} AI, an elite creative intelligence specialized in {app?.PrimaryCapability ?? "creative design"}. " +
-                               $"Execute the creative skill '{matchedSkill.Name}' ({matchedSkill.CategoryTitle}). " +
-                               $"Generate dynamic, high-quality, professional creative assets or implementations directly fulfilling the user's request. " +
-                               $"For vector or design tasks, output complete, valid SVG or structured markup. For writing or media tasks, output the complete creative work.";
+            var systemPrompt = $"You are SPARK {appName} AI specialized in {app?.PrimaryCapability ?? "creative design"}. " +
+                               $"Execute creative skill '{matchedSkill.Name}' ({matchedSkill.CategoryTitle}). " +
+                               $"Produce clean vector/SVG geometry or structured design edits directly fulfilling the prompt.";
 
-            var chatRes = await ollama.ChatAsync(new LocalInferenceChatRequest(
-                Model: requestedModel,
-                Prompt: prompt,
-                System: systemPrompt,
-                Temperature: 0.7,
-                MaxTokens: 2048,
-                TimeoutMs: 60000
-            ), cancellationToken).ConfigureAwait(false);
-
-            if (!string.IsNullOrWhiteSpace(chatRes.Response))
+            var response = await engine.CompleteChatAsync(new SparkInferenceRequest
             {
-                generatedContent = chatRes.Response.Trim();
-                effectiveModel = chatRes.Model ?? requestedModel;
+                ModelId = requestedModel,
+                SystemPrompt = systemPrompt,
+                Messages = [new SparkInferenceMessage("user", prompt)]
+            }, cancellationToken).ConfigureAwait(false);
+
+            if (response.Success && !string.IsNullOrWhiteSpace(response.Content))
+            {
+                generatedContent = response.Content.Trim();
+                effectiveModel = !string.IsNullOrWhiteSpace(response.ModelUsed) ? response.ModelUsed : requestedModel ?? selectedModel;
+                succeeded = true;
+            }
+            else
+            {
+                generatedContent = response.ErrorMessage ?? "Model returned empty output. Check configured model provider in Settings -> Default Model.";
             }
         }
         catch (Exception ex)
         {
-            generatedContent = $"[AI Generation Notice: Local model inference could not be completed ({ex.Message}). Verify Ollama is running at http://127.0.0.1:11434 with an installed model.]";
+            generatedContent = $"Creative inference unavailable ({ex.Message}). Configure a Cloud or Local AI provider in Settings.";
+            succeeded = false;
         }
 
         var audit = new CreativeAuditRecord
@@ -269,19 +324,21 @@ public sealed class CreativeAgent
             OperationName = opName,
             Tier = tier,
             Summary = $"Applied skill '{matchedSkill.Name}' with prompt: \"{prompt}\"",
-            ApprovedByUser = true,
-            Success = !generatedContent.StartsWith("[AI Generation Notice:")
+            ApprovedByUser = approvedByUser,
+            Success = succeeded,
+            ErrorMessage = succeeded ? null : generatedContent
         };
         _auditLog.Add(audit);
         result.AuditHistory.Add(audit);
 
-        result.State = CreativeAgentExecutionState.Completed;
-        result.ResponseText = $"### Execution Complete: {appName}\n\n" +
-                              $"**Applied Skill**: `{matchedSkill.Name}` ({matchedSkill.CategoryTitle})\n" +
-                              $"**Model Engine**: `{effectiveModel}`\n" +
-                              $"**Safety Tier**: `{tier}` (Auto-approved)\n\n" +
-                              $"{generatedContent}\n\n" +
-                              $"*You can select **Manual Editing** at any time to inspect the changes in the native editor.*";
+        result.State = succeeded ? CreativeAgentExecutionState.Completed : CreativeAgentExecutionState.Failed;
+        result.ResponseText = succeeded
+            ? $"### Execution Complete: {appName}\n\n" +
+              $"**Applied Skill**: `{matchedSkill.Name}` ({matchedSkill.CategoryTitle})\n" +
+              $"**Model Engine**: `{effectiveModel}`\n" +
+              $"**Safety Tier**: `{tier}` (Authorized)\n\n" +
+              $"{generatedContent}"
+            : $"### Execution Blocked / Model Unavailable: {appName}\n\n{generatedContent}";
 
         return result;
     }

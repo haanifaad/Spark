@@ -72,7 +72,8 @@ public class SparkToolRegistry : ISparkToolRegistry
 
     public void RegisterStandardTools(
         SparkFilesystemBoundary? filesystemBoundary,
-        OpenClaw.Shared.Browser.ISparkBrowserWorker? browserWorker)
+        OpenClaw.Shared.Browser.ISparkBrowserWorker? browserWorker,
+        OpenClaw.Shared.Inference.ISparkInferenceEngine? inferenceEngine = null)
     {
         var boundary = filesystemBoundary ?? new SparkFilesystemBoundary();
         RegisterTool(new SparkReadFileTool(boundary));
@@ -92,14 +93,17 @@ public class SparkToolRegistry : ISparkToolRegistry
             RegisterTool(new SparkBrowserInteractTool(browserWorker, "open"));
             RegisterTool(new SparkBrowserInteractTool(browserWorker, "click"));
             RegisterTool(new SparkBrowserInteractTool(browserWorker, "fill"));
-            RegisterTool(new SparkBrowserInteractTool(browserWorker, "snapshot"));
+            RegisterTool(new SparkBrowserInteractTool(browserWorker, "screenshot"));
+            RegisterTool(new SparkBrowserInteractTool(browserWorker, "snapshot_ax"));
+            RegisterTool(new SparkBrowserInteractTool(browserWorker, "click_ref"));
+            RegisterTool(new SparkBrowserInteractTool(browserWorker, "fill_secret"));
         }
 
         var notesConnector = new LocalProductivityNotesConnector();
         RegisterTool(new SparkNotesTool(notesConnector, "create"));
         RegisterTool(new SparkNotesTool(notesConnector, "list"));
         RegisterTool(new SparkNotesTool(notesConnector, "search"));
-        RegisterTool(new SparkGeneralReasoningTool());
+        RegisterTool(new SparkGeneralReasoningTool(inferenceEngine));
     }
 
     public bool UnregisterTool(string toolId)

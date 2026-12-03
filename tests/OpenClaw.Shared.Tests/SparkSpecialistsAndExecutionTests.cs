@@ -104,49 +104,69 @@ public sealed class SparkSpecialistsAndExecutionTests : IDisposable
     }
 
     [Fact]
-    public async Task EmailAgent_SearchesDraftsAndGeneratesProviderId()
+    public async Task EmailAgent_HonestUnconfiguredState_AndConnectorDispatch()
     {
-        var agent = new SparkEmailAgent();
+        var tempVaultDir = Path.Combine(_tempDir, "empty_vault");
+        var unconfiguredConnector = new OpenClaw.Shared.Tools.Connectors.EmailConnector(
+            new OpenClaw.Shared.Security.SparkCredentialVault(tempVaultDir));
+        var unconfiguredAgent = new SparkEmailAgent(unconfiguredConnector);
 
-        var searchResults = await agent.SearchEmailsAsync("Sprint");
-        Assert.NotEmpty(searchResults);
-        Assert.Contains(searchResults, e => e.Subject.Contains("Sprint"));
+        // 1. Unconfigured returns empty + RequiresConfiguration (NEVER fake msg_001)
+        var unconfResult = await unconfiguredAgent.SearchEmailsWithStatusAsync("Sprint");
+        Assert.True(unconfResult.RequiresConfiguration);
+        Assert.Empty(unconfResult.Messages);
 
-        var draft = await agent.PrepareDraftAsync(
+        var draft = await unconfiguredAgent.PrepareDraftAsync(
             "colleague@spark.local",
             "Project Update",
             "The update has been compiled and verified.");
         Assert.True(draft.RequiresApproval);
 
-        var providerId = await agent.SendApprovedEmailAsync(draft, "appr_123");
-        Assert.StartsWith("sent_gmail_", providerId);
+        await Assert.ThrowsAsync<ConnectorNotConfiguredException>(() =>
+            unconfiguredAgent.SendApprovedEmailAsync(draft, "appr_123"));
     }
 
     [Fact]
-    public async Task TravelAgent_SearchesTrainsAndBooksWithVerifiedPnr()
+    public async Task TravelAgent_HonestUnconfiguredState_ZeroFakeTrainsOrPnrs()
     {
         var agent = new SparkTravelAgent();
 
-        var trains = await agent.SearchTrainsAsync("Thiruvananthapuram", "Kochi", DateTime.Today.AddDays(1));
-        Assert.NotEmpty(trains);
+        var search = await agent.SearchTrainsWithStatusAsync("Thiruvananthapuram", "Kochi", DateTime.Today.AddDays(1));
+        Assert.True(search.RequiresConfiguration);
+        Assert.Empty(search.Options);
 
-        var vandeBharat = Assert.Single(trains, t => t.RouteName.Contains("Vande Bharat"));
-        Assert.True(vandeBharat.Price > 0);
+        var dummyOption = new SparkTravelOption
+        {
+            Mode = "Train",
+            Provider = "IRCTC",
+            RouteName = "Route 1",
+            DepartureTime = "08:00",
+            ArrivalTime = "10:00",
+            Price = 500m,
+            ClassType = "CC"
+        };
 
-        var booking = await agent.BookApprovedTravelAsync(vandeBharat, "appr_456");
-        Assert.NotNull(booking.BookingReference);
-        Assert.StartsWith("PNR_", booking.PnrOrTicketNumber);
+        await Assert.ThrowsAsync<ConnectorNotConfiguredException>(() =>
+            agent.BookApprovedTravelAsync(dummyOption, "appr_456"));
     }
 
     [Fact]
-    public async Task ShoppingAgent_SearchesAndCreatesHostedCheckoutViaLimits()
+    public async Task ShoppingAgent_HonestResearchState_AndCreatesHostedCheckoutViaLimits()
     {
         var shopping = new SparkShoppingAgent(_limitsEngine);
 
-        var offers = await shopping.SearchAndCompareAsync("Wireless Earbuds");
-        Assert.Equal(2, offers.Count);
+        // Unconfigured returns empty + RequiresConfiguration (no hardcoded Amazon/Flipkart sample products)
+        var research = await shopping.SearchAndCompareWithStatusAsync("Wireless Earbuds");
+        Assert.True(research.RequiresConfiguration);
+        Assert.Empty(research.Offers);
 
-        var cart = await shopping.PrepareCartAsync("Amazon India", [offers[0]]);
+        var userSelectedOffer = new SparkProductOffer
+        {
+            ProductName = "Wireless Earbuds",
+            MerchantName = "Verified Merchant",
+            Price = 1899.00m
+        };
+        var cart = await shopping.PrepareCartAsync("Verified Merchant", [userSelectedOffer]);
         Assert.Equal(1899.00m, cart.TotalAmount);
 
         var checkoutTx = await shopping.PrepareCheckoutSessionAsync("task-shop-1", cart);
@@ -157,12 +177,38 @@ public sealed class SparkSpecialistsAndExecutionTests : IDisposable
     [Fact]
     public async Task BrowserWorker_TracksLiveActivity_RedactsSensitiveFields_AndManagesTakeover()
     {
-        var browser = new SparkBrowserWorker();
+        using var tcp = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        tcp.Start();
+        int port = ((System.Net.IPEndPoint)tcp.LocalEndpoint).Port;
+        tcp.Stop();
+
+        var url = $"http://127.0.0.1:{port}/";
+        using var listener = new System.Net.HttpListener();
+        listener.Prefixes.Add(url);
+        listener.Start();
+        var serverTask = Task.Run(async () =>
+        {
+            while (listener.IsListening)
+            {
+                try
+                {
+                    var ctx = await listener.GetContextAsync();
+                    var bytes = System.Text.Encoding.UTF8.GetBytes("<html><body><input id=\"pw\" name=\"passwordField\" type=\"password\"/></body></html>");
+                    ctx.Response.ContentType = "text/html";
+                    ctx.Response.ContentLength64 = bytes.Length;
+                    await ctx.Response.OutputStream.WriteAsync(bytes);
+                    ctx.Response.Close();
+                }
+                catch { break; }
+            }
+        });
+
+        await using var browser = new PlaywrightBrowserWorker(allowLoopbackTestExemption: true);
 
         // 1. Navigation
-        var snapshot = await browser.NavigateAsync("https://news.ycombinator.com");
-        Assert.Equal("https://news.ycombinator.com", snapshot.ActiveUrl);
-        Assert.Contains("https://news.ycombinator.com", snapshot.NavigationHistory);
+        var snapshot = await browser.NavigateAsync(url);
+        Assert.Equal(url, snapshot.ActiveUrl);
+        Assert.Contains(url, snapshot.NavigationHistory);
 
         // 2. Sensitive Form Filling (password/PIN must be redacted in history)
         await browser.FillFieldAsync("passwordField", "secret_pass_123", isSensitive: true);
@@ -178,12 +224,14 @@ public sealed class SparkSpecialistsAndExecutionTests : IDisposable
 
         // Automated actions should be blocked during takeover
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            browser.NavigateAsync("https://another-site.com"));
+            browser.NavigateAsync(url));
 
         // Release takeover
         var releasedSnap = await browser.ReleaseUserTakeoverAsync();
         Assert.False(releasedSnap.IsUserTakeoverActive);
         Assert.Equal(SparkBrowserActivityState.Idle, releasedSnap.State);
+        listener.Stop();
+        await serverTask;
     }
 
     [Fact]

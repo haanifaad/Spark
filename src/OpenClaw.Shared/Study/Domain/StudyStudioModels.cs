@@ -25,6 +25,7 @@ public sealed record StudyFlashcard
     public int PageNumber { get; set; } = 1;
     public string? SourceChunkId { get; set; }
     public string? Hint { get; set; }
+    public string? Topic { get; set; }
 
     // SuperMemo SM-2 Spaced Repetition State
     public double EaseFactor { get; set; } = 2.5;
@@ -55,7 +56,8 @@ public enum QuizQuestionType
 {
     MultipleChoice = 0,
     TrueFalse = 1,
-    ShortAnswer = 2
+    ShortAnswer = 2,
+    FillInTheBlank = 3
 }
 
 public sealed record QuizQuestion
@@ -63,13 +65,17 @@ public sealed record QuizQuestion
     public required string Id { get; init; }
     public required string QuestionText { get; init; }
     public QuizQuestionType QuestionType { get; init; } = QuizQuestionType.MultipleChoice;
+    public FlashcardDifficulty Difficulty { get; init; } = FlashcardDifficulty.Medium;
+    public string? Topic { get; init; }
     public List<string> Options { get; init; } = [];
     public int CorrectOptionIndex { get; init; } = 0;
+    public List<string> AcceptedKeywords { get; init; } = [];
     public string Explanation { get; init; } = string.Empty;
     public string? DocumentTitle { get; init; }
     public int PageNumber { get; init; } = 1;
     public string? SourceCitationText { get; init; }
     public int? UserSelectedOptionIndex { get; set; }
+    public string? UserTextAnswer { get; set; }
     public bool? IsCorrect { get; set; }
 }
 
@@ -80,7 +86,14 @@ public sealed record StudyQuizDeck
     public required string UserId { get; init; }
     public required string Title { get; set; }
     public string Topic { get; set; } = string.Empty;
+    public FlashcardDifficulty Difficulty { get; init; } = FlashcardDifficulty.Medium;
+    public int TimeLimitSeconds { get; init; } = 0; // 0 = untimed
+    public int ElapsedSeconds { get; set; } = 0;
     public List<QuizQuestion> Questions { get; init; } = [];
+    public List<string> WeakTopics { get; set; } = [];
+    public string PerformanceSummary { get; set; } = string.Empty;
+    public string? ModelUsed { get; set; }
+    public string? LimitationNotice { get; set; }
     public int TotalScore { get; set; } = 0;
     public int MaxScore { get; set; } = 0;
     public bool IsCompleted { get; set; } = false;
@@ -124,6 +137,8 @@ public sealed record StudyMindMap
     public List<MindMapNode> Nodes { get; init; } = [];
     public List<MindMapEdge> Edges { get; init; } = [];
     public string MermaidCode { get; set; } = string.Empty;
+    public string? ModelUsed { get; set; }
+    public string? LimitationNotice { get; set; }
     public DateTime CreatedAtUtc { get; init; } = DateTime.UtcNow;
 }
 
@@ -151,6 +166,9 @@ public sealed record StudyAudioOverview
     public string AudioFormat { get; set; } = "wav";
     public string? AudioFilePath { get; set; }
     public bool IsAudioSynthesized { get; set; } = false;
+    public string? TtsProviderUsed { get; set; }
+    public string? ModelUsed { get; set; }
+    public string? LimitationNotice { get; set; }
     public DateTime CreatedAtUtc { get; init; } = DateTime.UtcNow;
 }
 
@@ -215,5 +233,44 @@ public sealed record StudyFaqDocument
     public required string UserId { get; init; }
     public required string Title { get; set; }
     public List<FaqItem> Items { get; init; } = [];
+    public string? ModelUsed { get; set; }
+    public string? LimitationNotice { get; set; }
     public DateTime CreatedAtUtc { get; init; } = DateTime.UtcNow;
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// Independent Study Materials (12 Specialized Types)
+// ══════════════════════════════════════════════════════════════════════
+
+public enum StudyMaterialKind
+{
+    StudyGuide = 0,
+    ChapterSummary = 1,
+    KeyConcepts = 2,
+    ImportantDefinitions = 3,
+    ImportantQuestions = 4,
+    ShortAnswerQuestions = 5,
+    LongAnswerQuestions = 6,
+    EssayQuestions = 7,
+    RevisionSheet = 8,
+    ConceptExplanation = 9,
+    Glossary = 10,
+    LearningObjectives = 11
+}
+
+public sealed record StudyMaterialDocument
+{
+    public required string Id { get; init; }
+    public required string NotebookId { get; init; }
+    public required string UserId { get; init; }
+    public required StudyMaterialKind MaterialKind { get; init; }
+    public required string Title { get; set; }
+    public string? TopicFocus { get; set; }
+    public string MarkdownContent { get; set; } = string.Empty;
+    public List<string> SourceDocumentIds { get; init; } = [];
+    public bool IsLlmGenerated { get; init; }
+    public string? ModelUsed { get; init; }
+    public string? LimitationNotice { get; init; }
+    public DateTime CreatedAtUtc { get; init; } = DateTime.UtcNow;
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
 }

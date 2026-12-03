@@ -19,18 +19,18 @@ public sealed class SparkDatabaseTests : IDisposable
     }
 
     [Fact]
-    public async Task InitializeAsync_CreatesDatabaseAndAppliesAll11Migrations()
+    public async Task InitializeAsync_CreatesDatabaseAndAppliesAll14Migrations()
     {
         await _dbService.InitializeAsync();
 
-        Assert.Equal(11, _dbService.CurrentSchemaVersion);
+        Assert.Equal(14, _dbService.CurrentSchemaVersion);
         Assert.True(File.Exists(_testDbPath));
 
         using var conn = await _dbService.OpenConnectionAsync();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT COUNT(*) FROM _schema_migrations;";
         var count = Convert.ToInt32(await cmd.ExecuteScalarAsync());
-        Assert.Equal(11, count);
+        Assert.Equal(14, count);
     }
 
     [Fact]
@@ -59,17 +59,17 @@ public sealed class SparkDatabaseTests : IDisposable
     public async Task InitializeAsync_IsIdempotent()
     {
         await _dbService.InitializeAsync();
-        Assert.Equal(11, _dbService.CurrentSchemaVersion);
+        Assert.Equal(14, _dbService.CurrentSchemaVersion);
 
         // Re-run on already migrated database
         await _dbService.InitializeAsync();
-        Assert.Equal(11, _dbService.CurrentSchemaVersion);
+        Assert.Equal(14, _dbService.CurrentSchemaVersion);
 
         using var conn = await _dbService.OpenConnectionAsync();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT COUNT(*) FROM _schema_migrations;";
         var count = Convert.ToInt32(await cmd.ExecuteScalarAsync());
-        Assert.Equal(11, count);
+        Assert.Equal(14, count);
     }
 
     [Fact]

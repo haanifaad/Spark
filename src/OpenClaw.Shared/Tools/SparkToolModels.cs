@@ -249,7 +249,25 @@ public enum SparkConnectorStatus
     Connected = 2,
     Degraded = 3,
     Error = 4,
-    Disabled = 5
+    Disabled = 5,
+    RequiresConfiguration = 6
+}
+
+public sealed record SparkConnectorHealthCheckResult(
+    bool IsHealthy,
+    bool RequiresConfiguration,
+    string StatusMessage);
+
+public sealed class ConnectorNotConfiguredException : InvalidOperationException
+{
+    public string ConnectorId { get; }
+    public bool RequiresConfiguration => true;
+
+    public ConnectorNotConfiguredException(string connectorId, string? message = null)
+        : base(message ?? $"External connector '{connectorId}' requires operator configuration/credentials before use.")
+    {
+        ConnectorId = connectorId;
+    }
 }
 
 /// <summary>
@@ -264,4 +282,13 @@ public interface ISparkExternalConnector
     SparkConnectorStatus Status { get; }
     Task<IReadOnlyList<SparkToolMetadata>> GetProvidedToolsAsync(CancellationToken cancellationToken = default);
     Task<bool> TestConnectionAsync(CancellationToken cancellationToken = default);
+
+    Task<bool> ConfigureAsync(IReadOnlyDictionary<string, string> settings, CancellationToken cancellationToken = default) =>
+        Task.FromResult(false);
+
+    Task<SparkConnectorHealthCheckResult> HealthCheckAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(new SparkConnectorHealthCheckResult(IsImplemented && Status == SparkConnectorStatus.Connected, Status is SparkConnectorStatus.Planned or SparkConnectorStatus.RequiresConfiguration, Description));
+
+    Task<object?> ExecuteActionAsync(string action, IReadOnlyDictionary<string, object?> arguments, CancellationToken cancellationToken = default) =>
+        throw new ConnectorNotConfiguredException(ConnectorId);
 }

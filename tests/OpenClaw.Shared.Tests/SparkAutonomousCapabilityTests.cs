@@ -427,42 +427,58 @@ public class SparkAutonomousCapabilityTests
     public async Task IsolatedBrowserCapability_LiveEdgeOrSimulated_Succeeds()
     {
         var tempProfileDir = Path.Combine(Path.GetTempPath(), $"spark_browser_test_{Guid.NewGuid():N}");
+        using var tcp = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        tcp.Start();
+        int port = ((System.Net.IPEndPoint)tcp.LocalEndpoint).Port;
+        tcp.Stop();
+
+        var url = $"http://127.0.0.1:{port}/";
+        using var listener = new System.Net.HttpListener();
+        listener.Prefixes.Add(url);
+        listener.Start();
+        var serverTask = Task.Run(async () =>
+        {
+            while (listener.IsListening)
+            {
+                try
+                {
+                    var ctx = await listener.GetContextAsync();
+                    var html = "<html><title>Local Test</title><body><input id=\"search-input\" type=\"text\"/><button id=\"submit-btn\" onclick=\"document.title='Clicked'\">Go</button></body></html>";
+                    var bytes = System.Text.Encoding.UTF8.GetBytes(html);
+                    ctx.Response.ContentType = "text/html";
+                    ctx.Response.ContentLength64 = bytes.Length;
+                    await ctx.Response.OutputStream.WriteAsync(bytes);
+                    ctx.Response.Close();
+                }
+                catch { break; }
+            }
+        });
+
         try
         {
-            var browser = new IsolatedBrowserCapability(new NullLogger(), tempProfileDir);
-
-            // 1. SSRF prevention
+            // Strict guard check (no loopback exemption) blocks 127.0.0.1
+            await using var strictBrowser = new IsolatedBrowserCapability(new NullLogger(), tempProfileDir);
             var ssrfRequest = new NodeInvokeRequest
             {
                 Id = "req_ssrf",
                 Command = IsolatedBrowserCapability.NavigateCommand,
                 Args = JsonDocument.Parse("{\"url\":\"http://127.0.0.1:18789/gateway\"}").RootElement
             };
-            var ssrfResponse = await browser.ExecuteAsync(ssrfRequest);
+            var ssrfResponse = await strictBrowser.ExecuteAsync(ssrfRequest);
             Assert.False(ssrfResponse.Ok);
             Assert.Equal("SSRF_EGRESS_BLOCKED", ssrfResponse.ErrorCode);
 
-            // 2. Safe navigation
+            // Real Playwright navigation/click/type with loopback test exemption ONLY
+            await using var browser = new IsolatedBrowserCapability(new NullLogger(), tempProfileDir, allowLoopbackTestExemption: true);
             var navRequest = new NodeInvokeRequest
             {
                 Id = "req_nav",
                 Command = IsolatedBrowserCapability.NavigateCommand,
-                Args = JsonDocument.Parse("{\"url\":\"https://example.com\"}").RootElement
+                Args = JsonDocument.Parse($"{{\"url\":\"{url}\"}}").RootElement
             };
             var navResponse = await browser.ExecuteAsync(navRequest);
-            Assert.True(navResponse.Ok);
+            Assert.True(navResponse.Ok, navResponse.Error);
 
-            // 3. Browser click
-            var clickRequest = new NodeInvokeRequest
-            {
-                Id = "req_click",
-                Command = IsolatedBrowserCapability.ClickCommand,
-                Args = JsonDocument.Parse("{\"selector\":\"#submit-btn\"}").RootElement
-            };
-            var clickResponse = await browser.ExecuteAsync(clickRequest);
-            Assert.True(clickResponse.Ok);
-
-            // 4. Browser type
             var typeRequest = new NodeInvokeRequest
             {
                 Id = "req_type",
@@ -470,20 +486,24 @@ public class SparkAutonomousCapabilityTests
                 Args = JsonDocument.Parse("{\"selector\":\"#search-input\",\"text\":\"SPARK AI\"}").RootElement
             };
             var typeResponse = await browser.ExecuteAsync(typeRequest);
-            Assert.True(typeResponse.Ok);
+            Assert.True(typeResponse.Ok, typeResponse.Error);
+
+            var clickRequest = new NodeInvokeRequest
+            {
+                Id = "req_click",
+                Command = IsolatedBrowserCapability.ClickCommand,
+                Args = JsonDocument.Parse("{\"selector\":\"#submit-btn\"}").RootElement
+            };
+            var clickResponse = await browser.ExecuteAsync(clickRequest);
+            Assert.True(clickResponse.Ok, clickResponse.Error);
         }
         finally
         {
+            listener.Stop();
+            await serverTask;
             if (Directory.Exists(tempProfileDir))
             {
-                try
-                {
-                    Directory.Delete(tempProfileDir, recursive: true);
-                }
-                catch
-                {
-                    // Ignore profile directory locked cleanup in temp
-                }
+                try { Directory.Delete(tempProfileDir, recursive: true); } catch { }
             }
         }
     }

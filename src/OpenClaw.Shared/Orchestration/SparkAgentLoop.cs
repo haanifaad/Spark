@@ -86,7 +86,7 @@ public sealed class SparkAgentLoop
     private readonly ISparkInferenceEngine _inference;
     private readonly ISparkToolRegistry _toolRegistry;
     private readonly ISparkDatabaseService? _database;
-    private readonly HmacApprovalGuard _hmacGuard = new();
+    private readonly HmacApprovalGuard _hmacGuard;
     private readonly List<string> _recentToolSignatures = new();
 
     public int MaxSteps { get; set; } = 8;
@@ -97,11 +97,13 @@ public sealed class SparkAgentLoop
     public SparkAgentLoop(
         ISparkInferenceEngine inference,
         ISparkToolRegistry toolRegistry,
-        ISparkDatabaseService? database = null)
+        ISparkDatabaseService? database = null,
+        HmacApprovalGuard? hmacGuard = null)
     {
         _inference = inference ?? throw new ArgumentNullException(nameof(inference));
         _toolRegistry = toolRegistry ?? throw new ArgumentNullException(nameof(toolRegistry));
         _database = database;
+        _hmacGuard = hmacGuard ?? (toolRegistry as SparkToolRegistry)?.HmacGuard ?? new HmacApprovalGuard();
     }
 
     public async Task<SparkAgentLoopResult> RunAsync(

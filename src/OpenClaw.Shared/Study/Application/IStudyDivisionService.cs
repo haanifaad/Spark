@@ -41,6 +41,10 @@ public interface IStudyDivisionService
     ISpacedRepetitionService Flashcards { get; }
     IQuizService Quizzes { get; }
     ISparkLearningService LearningSystem { get; }
+    IGuidedLearningService GuidedLearning { get; }
+    IStudyEmbeddingProvider Embeddings { get; }
+    Task<StudyDivisionSettings> GetSettingsAsync(string userId = "default", CancellationToken ct = default);
+    Task<StudyDivisionSettings> SaveSettingsAsync(StudyDivisionSettings settings, string userId = "default", CancellationToken ct = default);
     StudyNotebook? ActiveNotebook { get; }
     event EventHandler<StudyNotebook?>? ActiveNotebookChanged;
     Task SetActiveNotebookAsync(string notebookId, string userId = "default", CancellationToken ct = default);

@@ -43,6 +43,11 @@ public interface ICodingDivisionService
     Task<TestRunSummary> RunTestsAsync(string? testCommand = null, CancellationToken ct = default);
     Task<(IReadOnlyList<string> Modified, IReadOnlyList<string> Untracked, IReadOnlyList<string> Staged, string RawStatus)> GetGitStatusAsync(CancellationToken ct = default);
     Task<string> GetGitDiffAsync(bool stagedOnly = false, string? filePath = null, CancellationToken ct = default);
+    Task<IReadOnlyList<FileChangeRecord>> ApplyBeginPatchAsync(string patchText, CancellationToken ct = default);
+    Task<(bool Success, string Output)> CreateGitCommitAsync(string message, CancellationToken ct = default);
+    Task<IReadOnlyList<string>> ListGitWorktreesAsync(CancellationToken ct = default);
+    Task<(bool Success, string Output)> CreateGitWorktreeAsync(string branchName, string relativePath, CancellationToken ct = default);
+    Task<IReadOnlyList<string>> GetRecentWorkspacesAsync(int limit = 10, CancellationToken ct = default);
     Task<bool> RollbackChangeAsync(FileChangeRecord change, CancellationToken ct = default);
     Task<IReadOnlyList<CodingSession>> GetSavedSessionsAsync(CancellationToken ct = default);
 }

@@ -9932,5 +9932,5 @@ Als u de worktree toch verwijdert, gaan alle niet-doorgevoerde wijzigingen erin 
   <data name="HubWindow_NavVoiceMode.Content" xml:space="preserve"><value>Spraakmodus Divisie</value></data>
   <data name="HubWindow_NavVoice.Content" xml:space="preserve"><value>Spraakinstellingen</value></data>
   <data name="HubWindow_NavVoiceModeSettings.Content" xml:space="preserve"><value>Spraakmodus Instellingen</value></data>
-  <data name="HubWindow_NavSandbox.Content" xml:space="preserve"><value>Sandbox</value></data>
+  <data name="HubWindow_NavSandbox.Content" xml:space="preserve"><value>Sandboxomgeving</value></data>
 </root>

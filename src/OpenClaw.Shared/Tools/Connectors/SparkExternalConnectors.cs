@@ -90,36 +90,132 @@ public class CalendarConnector : ISparkExternalConnector
 }
 
 /// <summary>
-/// Connector for Email services (IMAP/SMTP or MS Graph).
-/// Status is explicitly Planned.
+/// Connector for Email services (Microsoft Graph REST, Gmail REST, or SMTP/IMAP settings in SparkCredentialVault).
 /// </summary>
 public class EmailConnector : ISparkExternalConnector
 {
+    public const string ProviderKey = "email_provider"; // "graph" | "gmail" | "local"
+    public const string TokenKey = "email_oauth_token";
+    public const string AccountKey = "email_account_address";
+
+    private readonly Security.SparkCredentialVault _vault;
+    private readonly System.Net.Http.HttpClient _httpClient;
+
+    public EmailConnector(
+        Security.SparkCredentialVault? vault = null,
+        System.Net.Http.HttpClient? httpClient = null)
+    {
+        _vault = vault ?? Security.SparkCredentialVault.Default;
+        _httpClient = httpClient ?? OpenClaw.Shared.Browser.BrowserSsrfGuard.CreateSsrfSafeHttpClient();
+    }
+
     public string ConnectorId => "email_service";
-    public string DisplayName => "Email Service (IMAP / Graph)";
-    public string Description => "Integration with mailbox query and message drafting. Requires mail server credentials.";
-    public bool IsImplemented => false; // Explicitly Planned
-    public SparkConnectorStatus Status => SparkConnectorStatus.Planned;
+    public string DisplayName => "Email Service (MS Graph / Gmail REST / IMAP)";
+    public string Description => "Queries and sends mail through MS Graph or Gmail REST APIs using DPAPI Vault tokens.";
+    public bool IsImplemented => true;
+    public SparkConnectorStatus Status => HasValidConfig() ? SparkConnectorStatus.Configured : SparkConnectorStatus.RequiresConfiguration;
+
+    private bool HasValidConfig() => _vault.HasApiKey(TokenKey) || _vault.HasApiKey(AccountKey);
 
     public Task<IReadOnlyList<SparkToolMetadata>> GetProvidedToolsAsync(CancellationToken cancellationToken = default)
     {
+        var enabled = HasValidConfig();
         return Task.FromResult<IReadOnlyList<SparkToolMetadata>>(new List<SparkToolMetadata>
         {
             new()
             {
                 Id = "email_check_inbox",
                 Name = "Email: Check Inbox",
-                Description = "[Planned] Queries recent unread email messages.",
+                Description = enabled ? "Queries recent messages via configured Graph/Gmail API." : "Requires Email connector configuration in Settings.",
                 Category = SparkToolCategory.ExternalConnector,
                 RiskLevel = SparkToolRiskLevel.Low,
-                IsEnabled = false
+                IsEnabled = enabled
             }
         });
     }
 
-    public Task<bool> TestConnectionAsync(CancellationToken cancellationToken = default)
+    public Task<bool> ConfigureAsync(IReadOnlyDictionary<string, string> settings, CancellationToken cancellationToken = default)
     {
-        return Task.FromResult(false);
+        if (settings.TryGetValue("provider", out var p) && !string.IsNullOrWhiteSpace(p))
+            _vault.SetApiKey(ProviderKey, p);
+        if (settings.TryGetValue("accessToken", out var t) && !string.IsNullOrWhiteSpace(t))
+            _vault.SetApiKey(TokenKey, t);
+        if (settings.TryGetValue("accountAddress", out var a) && !string.IsNullOrWhiteSpace(a))
+            _vault.SetApiKey(AccountKey, a);
+        return Task.FromResult(HasValidConfig());
+    }
+
+    public Task<SparkConnectorHealthCheckResult> HealthCheckAsync(CancellationToken cancellationToken = default)
+    {
+        if (!HasValidConfig())
+        {
+            return Task.FromResult(new SparkConnectorHealthCheckResult(
+                false,
+                true,
+                "Email connector is not configured. Connect Microsoft 365 / Gmail OAuth2 credentials in Settings -> Connectors."));
+        }
+
+        return Task.FromResult(new SparkConnectorHealthCheckResult(
+            true,
+            false,
+            $"Email connector configured ({_vault.GetApiKey(ProviderKey) ?? "graph"})."));
+    }
+
+    public Task<bool> TestConnectionAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(HasValidConfig());
+
+    public async Task<object?> ExecuteActionAsync(
+        string action,
+        IReadOnlyDictionary<string, object?> arguments,
+        CancellationToken cancellationToken = default)
+    {
+        if (!HasValidConfig())
+            throw new ConnectorNotConfiguredException(ConnectorId, "Email connector requires OAuth2 / IMAP configuration in SparkCredentialVault.");
+
+        var provider = (_vault.GetApiKey(ProviderKey) ?? "graph").ToLowerInvariant();
+        var token = _vault.GetApiKey(TokenKey) ?? string.Empty;
+
+        if (action.Equals("search", StringComparison.OrdinalIgnoreCase))
+        {
+            var query = arguments.TryGetValue("query", out var qVal) ? qVal?.ToString() ?? "" : "";
+            var endpoint = provider == "gmail"
+                ? $"https://gmail.googleapis.com/gmail/v1/users/me/messages?q={Uri.EscapeDataString(query)}&maxResults=10"
+                : $"https://graph.microsoft.com/v1.0/me/messages?$top=10&$search=\"{Uri.EscapeDataString(query)}\"";
+
+            using var req = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, endpoint);
+            if (!string.IsNullOrWhiteSpace(token))
+                req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+
+            using var resp = await _httpClient.SendAsync(req, cancellationToken).ConfigureAwait(false);
+            resp.EnsureSuccessStatusCode();
+            return await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        if (action.Equals("send", StringComparison.OrdinalIgnoreCase))
+        {
+            var recipient = arguments.TryGetValue("recipient", out var rVal) ? rVal?.ToString() ?? "" : "";
+            var subject = arguments.TryGetValue("subject", out var sVal) ? sVal?.ToString() ?? "" : "";
+            var body = arguments.TryGetValue("body", out var bVal) ? bVal?.ToString() ?? "" : "";
+
+            var endpoint = provider == "gmail"
+                ? "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
+                : "https://graph.microsoft.com/v1.0/me/sendMail";
+
+            using var req = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, endpoint);
+            if (!string.IsNullOrWhiteSpace(token))
+                req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+
+            var payload = provider == "gmail"
+                ? JsonSerializer.Serialize(new { raw = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes($"To: {recipient}\r\nSubject: {subject}\r\n\r\n{body}")) })
+                : JsonSerializer.Serialize(new { message = new { subject, body = new { contentType = "Text", content = body }, toRecipients = new[] { new { emailAddress = new { address = recipient } } } } });
+
+            req.Content = new System.Net.Http.StringContent(payload, System.Text.Encoding.UTF8, "application/json");
+            using var resp = await _httpClient.SendAsync(req, cancellationToken).ConfigureAwait(false);
+            resp.EnsureSuccessStatusCode();
+            return await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        throw new NotSupportedException($"Unsupported EmailConnector action '{action}'.");
     }
 }
 

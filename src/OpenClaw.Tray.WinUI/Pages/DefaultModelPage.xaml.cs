@@ -671,12 +671,12 @@ public sealed partial class DefaultModelPage : Page
         if (!_isPageLoaded || SpeakingVoiceCombo == null) return;
         var voices = (provider?.ToLowerInvariant()) switch
         {
-            "edgetts" => new[] { "en-US-GuyNeural (Male - English US)", "en-US-JennyNeural (Female - English US)", "ml-IN-SobhanaNeural (Female - Malayalam)", "ml-IN-MidhunNeural (Male - Malayalam)" },
+            "kokoro" => new[] { "af_heart", "af_bella", "am_adam", "bf_emma", "bm_george" },
+            "piper" => new[] { "en_US-lessac-medium", "en_GB-alba-medium", "ml_IN-arjun-medium" },
             "elevenlabs" => new[] { "Charon (Male - Deep)", "Rachel (Female - Calm)", "Adam (Male - Conversational)", "Bella (Female - Expressive)" },
             "openai" => new[] { "alloy", "echo", "fable", "onyx", "nova", "shimmer" },
-            "kokoro" => new[] { "af_bella", "am_adam", "bf_emma", "bm_george" },
-            "system" => new[] { "Windows Default Voice" },
-            _ => new[] { "en-US-GuyNeural", "ml-IN-SobhanaNeural", "custom-voice" }
+            "system" or "windows" => new[] { "Windows Default Voice" },
+            _ => new[] { "af_heart", "af_bella", "custom-voice" }
         };
         SetComboOptions(SpeakingVoiceCombo, voices, selectVoice);
     }
@@ -860,9 +860,9 @@ public sealed partial class DefaultModelPage : Page
             {
                 Capability = VoiceCapabilityKind.Speaking,
                 IsEnabled = SpeakingEnabledToggle.IsOn,
-                Provider = GetSelectedTagOrContent(SpeakingProviderCombo) ?? "EdgeTTS",
-                Model = GetSelectedTagOrContent(SpeakingVoiceCombo) ?? "en-US-GuyNeural",
-                Voice = GetSelectedTagOrContent(SpeakingVoiceCombo) ?? "en-US-GuyNeural",
+                Provider = GetSelectedTagOrContent(SpeakingProviderCombo) ?? "Kokoro",
+                Model = GetSelectedTagOrContent(SpeakingVoiceCombo) ?? "af_heart",
+                Voice = GetSelectedTagOrContent(SpeakingVoiceCombo) ?? "af_heart",
                 Speed = SpeakingSpeedSlider.Value,
                 Language = GetSelectedTagOrContent(SpeakingLanguageCombo) ?? "en"
             },
@@ -992,9 +992,9 @@ public sealed partial class DefaultModelPage : Page
                 {
                     Capability = VoiceCapabilityKind.Speaking,
                     IsEnabled = SpeakingEnabledToggle.IsOn,
-                    Provider = GetSelectedTagOrContent(SpeakingProviderCombo) ?? "EdgeTTS",
-                    Model = GetSelectedTagOrContent(SpeakingVoiceCombo) ?? "en-US-GuyNeural",
-                    Voice = GetSelectedTagOrContent(SpeakingVoiceCombo) ?? "en-US-GuyNeural",
+                    Provider = GetSelectedTagOrContent(SpeakingProviderCombo) ?? "Kokoro",
+                    Model = GetSelectedTagOrContent(SpeakingVoiceCombo) ?? "af_heart",
+                    Voice = GetSelectedTagOrContent(SpeakingVoiceCombo) ?? "af_heart",
                     Speed = SpeakingSpeedSlider.Value,
                     Language = GetSelectedTagOrContent(SpeakingLanguageCombo) ?? "en"
                 },

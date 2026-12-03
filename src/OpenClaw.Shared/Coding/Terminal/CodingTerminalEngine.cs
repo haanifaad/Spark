@@ -8,60 +8,181 @@ using System.Threading;
 using System.Threading.Tasks;
 using OpenClaw.Shared.Coding.Models;
 using OpenClaw.Shared.ExecApprovals;
+using OpenClaw.Shared.Security;
 
 namespace OpenClaw.Shared.Coding.Terminal;
 
 /// <summary>
-/// Controlled, sandboxed terminal command execution engine with banned-command filtering,
-/// secret redaction, execution timeouts, output truncation, and background job support.
+/// Persistent ConPTY-backed terminal execution engine for SPARK Coding Division.
+/// Replaces blocking cmd.exe /c per-call spawning with persistent Win32 ConPTY + Job Objects,
+/// WindowsSafetyFloor / ExecApprovals / HMAC pre-exec gating, 4 MiB VT ring buffer,
+/// and secret redaction.
 /// </summary>
-public sealed class CodingTerminalEngine
+public sealed class CodingTerminalEngine : IAsyncDisposable
 {
     private readonly string _workspaceRoot;
+    private readonly IConPtySessionManager _conPtyManager;
+    private readonly bool _ownsConPtyManager;
+    private readonly SemaphoreSlim _sessionGate = new(1, 1);
+
     private string _currentWorkingDirectory;
-    private Process? _activeProcess;
+    private string? _defaultSessionId;
+    private CancellationTokenSource? _activeRunCts;
+    private bool _disposed;
+
     public const int DefaultTimeoutSeconds = 120;
     public const int MaxOutputLength = 30000;
-
-    private static readonly HashSet<string> BannedExecutableTokens = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "curl", "wget", "nc", "netcat", "telnet", "ssh", "scp", "ftp",
-        "diskpart", "format", "cipher", "regini", "takeown", "icacls",
-        "rmdir /s /q c:\\", "del /f /s /q c:\\", "shutdown", "reboot"
-    };
 
     public string WorkspaceRoot => _workspaceRoot;
     public string WorkingDirectory => _currentWorkingDirectory;
     public string CurrentWorkingDirectory => _currentWorkingDirectory;
-    public bool IsProcessRunning => _activeProcess is { HasExited: false };
+    public IConPtySessionManager ConPty => _conPtyManager;
+    public string? ActiveSessionId => _defaultSessionId;
+
+    public bool IsProcessRunning
+    {
+        get
+        {
+            if (_activeRunCts is { IsCancellationRequested: false })
+                return true;
+            if (_defaultSessionId != null)
+            {
+                var s = _conPtyManager.GetSession(_defaultSessionId);
+                return s is { State: PtySessionState.Running };
+            }
+            return false;
+        }
+    }
 
     public event Action<string, bool>? OutputLineReceived;
 
-    public CodingTerminalEngine(string workspaceRoot)
+    public CodingTerminalEngine(
+        string workspaceRoot,
+        IConPtySessionManager? conPtyManager = null,
+        HmacApprovalGuard? hmacGuard = null,
+        IExecApprovalV2Handler? execApprovals = null,
+        Func<string, string, CancellationToken, Task<ConPtyPreExecDecision>>? preExecPolicyEvaluator = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
         _workspaceRoot = Path.GetFullPath(workspaceRoot);
         _currentWorkingDirectory = _workspaceRoot;
+
+        if (conPtyManager != null)
+        {
+            _conPtyManager = conPtyManager;
+            _ownsConPtyManager = false;
+        }
+        else
+        {
+            _conPtyManager = new Win32ConPtySessionManager(hmacGuard, execApprovals, preExecPolicyEvaluator);
+            _ownsConPtyManager = true;
+        }
+
+        _conPtyManager.OutputReceived += OnConPtyOutputReceived;
+    }
+
+    private void OnConPtyOutputReceived(string sessionId, string ansiText)
+    {
+        if (_defaultSessionId == null || string.Equals(sessionId, _defaultSessionId, StringComparison.Ordinal))
+        {
+            var clean = RedactSecrets(VtOutputRingBuffer.StripAnsi(ansiText));
+            if (!string.IsNullOrEmpty(clean))
+            {
+                OutputLineReceived?.Invoke(clean, false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Ensures a persistent ConPTY session is active for this terminal engine.
+    /// </summary>
+    public async Task<PtySessionHandle> EnsureSessionAsync(
+        string? shellExe = null,
+        int cols = 120,
+        int rows = 30,
+        CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        await _sessionGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_defaultSessionId != null)
+            {
+                var existing = _conPtyManager.GetSession(_defaultSessionId);
+                if (existing is { State: PtySessionState.Running })
+                {
+                    return existing;
+                }
+            }
+
+            var created = await _conPtyManager.CreateSessionAsync(
+                _currentWorkingDirectory,
+                shellExe,
+                cols,
+                rows,
+                ct).ConfigureAwait(false);
+            _defaultSessionId = created.SessionId;
+            return created;
+        }
+        finally
+        {
+            _sessionGate.Release();
+        }
+    }
+
+    public async Task WriteRawInputAsync(string data, CancellationToken ct = default)
+    {
+        var handle = await EnsureSessionAsync(ct: ct).ConfigureAwait(false);
+        await _conPtyManager.WriteInputAsync(handle.SessionId, data, ct).ConfigureAwait(false);
+    }
+
+    public async Task ResizeAsync(int cols, int rows, CancellationToken ct = default)
+    {
+        if (_defaultSessionId != null)
+        {
+            await _conPtyManager.ResizeAsync(_defaultSessionId, cols, rows, ct).ConfigureAwait(false);
+        }
+    }
+
+    public string GetRecentOutput(int maxLines = 200, bool stripAnsi = true)
+    {
+        if (_defaultSessionId == null) return string.Empty;
+        return RedactSecrets(_conPtyManager.GetRecentOutput(_defaultSessionId, maxLines, stripAnsi));
     }
 
     public void CancelRunningProcess()
     {
         try
         {
-            var p = _activeProcess;
-            if (p != null && !p.HasExited)
-            {
-                p.Kill(entireProcessTree: true);
-            }
+            _activeRunCts?.Cancel();
         }
-        catch
+        catch { }
+
+        if (_defaultSessionId != null)
         {
-            // Ignore process already exited races
+            _ = _conPtyManager.WriteInputAsync(_defaultSessionId, "\x03", CancellationToken.None);
+        }
+    }
+
+    public async Task KillProcessTreeAsync()
+    {
+        try
+        {
+            _activeRunCts?.Cancel();
+        }
+        catch { }
+
+        var sid = Interlocked.Exchange(ref _defaultSessionId, null);
+        if (sid != null)
+        {
+            await _conPtyManager.KillSessionAsync(sid).ConfigureAwait(false);
         }
     }
 
     /// <summary>
-    /// Validates if a command contains banned or hazardous operations.
+    /// Validates command safety exclusively through unbypassable WindowsSafetyFloor
+    /// (replacing the legacy naive curl/wget string blocklist in favor of explicit policy rules).
     /// </summary>
     public static (bool IsAllowed, string? DisallowReason) ValidateCommandSafety(string commandLine)
     {
@@ -70,17 +191,13 @@ public sealed class CodingTerminalEngine
             return (false, "Command is empty.");
         }
 
-        var trimmed = commandLine.Trim();
-
-        foreach (var banned in BannedExecutableTokens)
+        var verdict = WindowsSafetyFloor.Evaluate(commandLine);
+        if (!verdict.IsAllowed)
         {
-            if (Regex.IsMatch(trimmed, $@"\b{Regex.Escape(banned)}\b", RegexOptions.IgnoreCase))
-            {
-                return (false, $"Command references restricted or banned utility: '{banned}'. For security, external exfiltration and low-level disk tools are disallowed.");
-            }
+            return (false, verdict.Reason ?? $"Blocked by WindowsSafetyFloor rule '{verdict.BlockedRule}'.");
         }
 
-        // Check for catastrophic root wipes
+        var trimmed = commandLine.Trim();
         if (trimmed.Contains("rm -rf /") || trimmed.Contains("rd /s /q \\") || trimmed.Contains("del /s /q C:\\"))
         {
             return (false, "Command attempts catastrophic system filesystem destruction.");
@@ -90,7 +207,8 @@ public sealed class CodingTerminalEngine
     }
 
     /// <summary>
-    /// Executes a command in the workspace directory.
+    /// Executes a command inside the persistent ConPTY session with workspace boundary enforcement,
+    /// Pre-Exec gating (WindowsSafetyFloor + ExecApprovals + HMAC), and bounded output.
     /// </summary>
     public async Task<CommandExecutionResult> ExecuteAsync(
         string commandLine,
@@ -99,6 +217,8 @@ public sealed class CodingTerminalEngine
         bool isBackground = false,
         CancellationToken ct = default)
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
         var (isAllowed, reason) = ValidateCommandSafety(commandLine);
         if (!isAllowed)
         {
@@ -106,7 +226,8 @@ public sealed class CodingTerminalEngine
         }
 
         var trimmedCmd = commandLine.Trim();
-        if (string.Equals(trimmedCmd, "pwd", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(trimmedCmd, "pwd", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(trimmedCmd, "cd", StringComparison.OrdinalIgnoreCase))
         {
             OutputLineReceived?.Invoke(_currentWorkingDirectory, false);
             return new CommandExecutionResult
@@ -120,55 +241,138 @@ public sealed class CodingTerminalEngine
             };
         }
 
-        if (trimmedCmd.StartsWith("cd ", StringComparison.OrdinalIgnoreCase) || string.Equals(trimmedCmd, "cd", StringComparison.OrdinalIgnoreCase))
+        if (trimmedCmd.StartsWith("cd ", StringComparison.OrdinalIgnoreCase))
         {
-            var arg = trimmedCmd.Length <= 2 ? "~" : trimmedCmd[2..].Trim().Trim('"', '\'');
-            try
-            {
-                var nextDir = arg is "~" or "/" or "\\"
-                    ? _workspaceRoot
-                    : Path.GetFullPath(Path.Combine(_currentWorkingDirectory, arg));
-                if (!nextDir.StartsWith(_workspaceRoot, StringComparison.OrdinalIgnoreCase))
-                {
-                    var err = $"Access Denied: Cannot leave workspace boundary '{_workspaceRoot}'.";
-                    OutputLineReceived?.Invoke(err, true);
-                    return new CommandExecutionResult { Command = commandLine, WorkingDirectory = _currentWorkingDirectory, ExitCode = 1, StandardError = err, CombinedOutput = err };
-                }
-                if (!Directory.Exists(nextDir))
-                {
-                    var err = $"Directory not found: {nextDir}";
-                    OutputLineReceived?.Invoke(err, true);
-                    return new CommandExecutionResult { Command = commandLine, WorkingDirectory = _currentWorkingDirectory, ExitCode = 1, StandardError = err, CombinedOutput = err };
-                }
-                _currentWorkingDirectory = nextDir;
-                OutputLineReceived?.Invoke(nextDir, false);
-                return new CommandExecutionResult { Command = commandLine, WorkingDirectory = _currentWorkingDirectory, ExitCode = 0, StandardOutput = nextDir, CombinedOutput = nextDir };
-            }
-            catch (Exception ex)
-            {
-                OutputLineReceived?.Invoke(ex.Message, true);
-                return new CommandExecutionResult { Command = commandLine, WorkingDirectory = _currentWorkingDirectory, ExitCode = 1, StandardError = ex.Message, CombinedOutput = ex.Message };
-            }
+            return await HandleChangeDirectoryAsync(commandLine, trimmedCmd, ct).ConfigureAwait(false);
         }
 
         var targetWorkDir = string.IsNullOrEmpty(relativeWorkDir)
             ? _currentWorkingDirectory
             : Path.GetFullPath(Path.Combine(_workspaceRoot, relativeWorkDir));
 
-        // Ensure target directory doesn't escape workspace
-        if (!targetWorkDir.StartsWith(_workspaceRoot, StringComparison.OrdinalIgnoreCase))
+        if (!IsInsideWorkspace(targetWorkDir))
         {
             targetWorkDir = _workspaceRoot;
         }
 
-        var isWindows = OperatingSystem.IsWindows();
-        var shellFileName = isWindows ? "cmd.exe" : "/bin/bash";
-        var shellArgs = isWindows ? $"/c \"{commandLine}\"" : $"-c \"{commandLine.Replace("\"", "\\\"")}\"";
+        if (isBackground)
+        {
+            var bgHandle = await _conPtyManager.CreateSessionAsync(targetWorkDir, cols: 120, rows: 30, ct: ct).ConfigureAwait(false);
+            await _conPtyManager.WriteInputAsync(bgHandle.SessionId, trimmedCmd + "\r\n", ct).ConfigureAwait(false);
+            return new CommandExecutionResult
+            {
+                Command = commandLine,
+                WorkingDirectory = targetWorkDir,
+                ExitCode = 0,
+                CombinedOutput = $"[Process started in persistent ConPTY '{bgHandle.SessionId}' PID {bgHandle.Pid}]",
+                WallTimeSeconds = 0.05,
+                IsBackground = true,
+                ProcessId = bgHandle.Pid
+            };
+        }
 
+        if (!OperatingSystem.IsWindows())
+        {
+            return await ExecuteFallbackProcessAsync(commandLine, targetWorkDir, timeoutSeconds, ct).ConfigureAwait(false);
+        }
+
+        var session = await EnsureSessionAsync(ct: ct).ConfigureAwait(false);
+        var effectiveCommand = !string.Equals(targetWorkDir, _currentWorkingDirectory, StringComparison.OrdinalIgnoreCase)
+            ? $"pushd \"{targetWorkDir}\" && ({commandLine}) & set __ec=!ERRORLEVEL! & popd & cmd /c \"exit /b !__ec!\""
+            : commandLine;
+
+        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        _activeRunCts = runCts;
+        try
+        {
+            var res = await _conPtyManager.RunCommandAwaitAsync(
+                session.SessionId,
+                effectiveCommand,
+                TimeSpan.FromSeconds(Math.Max(1, timeoutSeconds)),
+                runCts.Token).ConfigureAwait(false);
+
+            return new CommandExecutionResult
+            {
+                Command = commandLine,
+                WorkingDirectory = targetWorkDir,
+                ExitCode = res.ExitCode,
+                StandardOutput = res.Output,
+                StandardError = string.Empty,
+                CombinedOutput = res.Output,
+                WallTimeSeconds = res.WallTimeSeconds,
+                TimedOut = res.TimedOut,
+                Truncated = res.Truncated,
+                TruncatedOutputPath = res.TruncatedOutputPath,
+                ProcessId = session.Pid
+            };
+        }
+        finally
+        {
+            if (ReferenceEquals(_activeRunCts, runCts))
+                _activeRunCts = null;
+        }
+    }
+
+    private async Task<CommandExecutionResult> HandleChangeDirectoryAsync(string rawCommand, string trimmedCmd, CancellationToken ct)
+    {
+        var arg = trimmedCmd.Length <= 2 ? "~" : trimmedCmd[2..].Trim().Trim('"', '\'');
+        try
+        {
+            var nextDir = arg is "~" or "/" or "\\"
+                ? _workspaceRoot
+                : Path.GetFullPath(Path.Combine(_currentWorkingDirectory, arg));
+
+            if (!IsInsideWorkspace(nextDir))
+            {
+                var err = $"Access Denied: Cannot leave workspace boundary '{_workspaceRoot}'.";
+                OutputLineReceived?.Invoke(err, true);
+                return new CommandExecutionResult { Command = rawCommand, WorkingDirectory = _currentWorkingDirectory, ExitCode = 1, StandardError = err, CombinedOutput = err };
+            }
+
+            if (!Directory.Exists(nextDir))
+            {
+                var err = $"Directory not found: {nextDir}";
+                OutputLineReceived?.Invoke(err, true);
+                return new CommandExecutionResult { Command = rawCommand, WorkingDirectory = _currentWorkingDirectory, ExitCode = 1, StandardError = err, CombinedOutput = err };
+            }
+
+            _currentWorkingDirectory = nextDir;
+            if (OperatingSystem.IsWindows() && _defaultSessionId != null)
+            {
+                var handle = _conPtyManager.GetSession(_defaultSessionId);
+                if (handle is { State: PtySessionState.Running })
+                {
+                    await _conPtyManager.RunCommandAwaitAsync(_defaultSessionId, $"cd /d \"{nextDir}\"", TimeSpan.FromSeconds(10), ct).ConfigureAwait(false);
+                }
+            }
+
+            OutputLineReceived?.Invoke(nextDir, false);
+            return new CommandExecutionResult { Command = rawCommand, WorkingDirectory = _currentWorkingDirectory, ExitCode = 0, StandardOutput = nextDir, CombinedOutput = nextDir };
+        }
+        catch (Exception ex)
+        {
+            OutputLineReceived?.Invoke(ex.Message, true);
+            return new CommandExecutionResult { Command = rawCommand, WorkingDirectory = _currentWorkingDirectory, ExitCode = 1, StandardError = ex.Message, CombinedOutput = ex.Message };
+        }
+    }
+
+    private bool IsInsideWorkspace(string fullPath)
+    {
+        var root = _workspaceRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var norm = fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        return norm.StartsWith(root, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static async Task<CommandExecutionResult> ExecuteFallbackProcessAsync(
+        string commandLine,
+        string targetWorkDir,
+        int timeoutSeconds,
+        CancellationToken ct)
+    {
         var psi = new ProcessStartInfo
         {
-            FileName = shellFileName,
-            Arguments = shellArgs,
+            FileName = "/bin/bash",
+            Arguments = $"-c \"{commandLine.Replace("\"", "\\\"")}\"",
             WorkingDirectory = targetWorkDir,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -178,158 +382,39 @@ public sealed class CodingTerminalEngine
             StandardErrorEncoding = Encoding.UTF8
         };
 
-        // Redact common secret keys from process environment
-        psi.Environment["GIT_TERMINAL_PROMPT"] = "0";
-
-        var stopwatch = Stopwatch.StartNew();
+        var sw = Stopwatch.StartNew();
         using var process = new Process { StartInfo = psi };
+        var stdout = new StringBuilder();
+        var stderr = new StringBuilder();
+        process.OutputDataReceived += (_, e) => { if (e.Data != null) stdout.AppendLine(RedactSecrets(e.Data)); };
+        process.ErrorDataReceived += (_, e) => { if (e.Data != null) stderr.AppendLine(RedactSecrets(e.Data)); };
+        process.Start();
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
 
-        var stdoutBuilder = new StringBuilder();
-        var stderrBuilder = new StringBuilder();
-        var combinedBuilder = new StringBuilder();
-
-        process.OutputDataReceived += (_, e) =>
-        {
-            if (e.Data != null)
-            {
-                var sanitized = RedactSecrets(e.Data);
-                lock (combinedBuilder)
-                {
-                    stdoutBuilder.AppendLine(sanitized);
-                    combinedBuilder.AppendLine(sanitized);
-                }
-                OutputLineReceived?.Invoke(sanitized, false);
-            }
-        };
-
-        process.ErrorDataReceived += (_, e) =>
-        {
-            if (e.Data != null)
-            {
-                var sanitized = RedactSecrets(e.Data);
-                lock (combinedBuilder)
-                {
-                    stderrBuilder.AppendLine(sanitized);
-                    combinedBuilder.AppendLine(sanitized);
-                }
-                OutputLineReceived?.Invoke(sanitized, true);
-            }
-        };
-
+        using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
         try
         {
-            process.Start();
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-
-            if (isBackground)
-            {
-                return new CommandExecutionResult
-                {
-                    Command = commandLine,
-                    WorkingDirectory = targetWorkDir,
-                    ExitCode = 0,
-                    CombinedOutput = $"[Process started in background with PID {process.Id}]",
-                    WallTimeSeconds = 0.05,
-                    IsBackground = true,
-                    ProcessId = process.Id
-                };
-            }
-
-            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
-
-            try
-            {
-                try
-                {
-                    await process.WaitForExitAsync(linkedCts.Token);
-                }
-                catch (OperationCanceledException)
-                {
-                    bool timedOut = timeoutCts.IsCancellationRequested;
-                    try
-                    {
-                        if (!process.HasExited)
-                        {
-                            process.Kill(entireProcessTree: true);
-                        }
-                    }
-                    catch
-                    {
-                        // Ignore kill errors
-                    }
-
-                    stopwatch.Stop();
-                    var partial = combinedBuilder.ToString();
-                    return new CommandExecutionResult
-                    {
-                        Command = commandLine,
-                        WorkingDirectory = targetWorkDir,
-                        ExitCode = timedOut ? -1 : -2,
-                        CombinedOutput = partial + (timedOut ? $"\n[Execution timed out after {timeoutSeconds}s]" : "\n[Execution cancelled by user]"),
-                        StandardOutput = stdoutBuilder.ToString(),
-                        StandardError = stderrBuilder.ToString(),
-                        WallTimeSeconds = stopwatch.Elapsed.TotalSeconds,
-                        TimedOut = timedOut
-                    };
-                }
-            }
-            finally
-            {
-                if (ReferenceEquals(_activeProcess, process))
-                    _activeProcess = null;
-            }
-
-            stopwatch.Stop();
-
-            string fullOutput;
-            lock (combinedBuilder)
-            {
-                fullOutput = combinedBuilder.ToString();
-            }
-
-            bool truncated = false;
-            string? truncatedOutputPath = null;
-
-            if (fullOutput.Length > MaxOutputLength)
-            {
-                truncated = true;
-                var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMdd_HHmmss");
-                truncatedOutputPath = Path.Combine(Path.GetTempPath(), $"spark_cmd_out_{stamp}.log");
-                await File.WriteAllTextAsync(truncatedOutputPath, fullOutput, Encoding.UTF8, CancellationToken.None);
-
-                fullOutput = string.Concat(fullOutput.AsSpan(0, MaxOutputLength),
-                    $"\n... [Output truncated from {fullOutput.Length:N0} characters. Full log saved to: {truncatedOutputPath}]");
-            }
-
-            return new CommandExecutionResult
-            {
-                Command = commandLine,
-                WorkingDirectory = targetWorkDir,
-                ExitCode = process.ExitCode,
-                StandardOutput = stdoutBuilder.ToString(),
-                StandardError = stderrBuilder.ToString(),
-                CombinedOutput = fullOutput.TrimEnd(),
-                WallTimeSeconds = stopwatch.Elapsed.TotalSeconds,
-                TimedOut = false,
-                Truncated = truncated,
-                TruncatedOutputPath = truncatedOutputPath
-            };
+            await process.WaitForExitAsync(linked.Token).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not InvalidOperationException)
+        catch (OperationCanceledException)
         {
-            stopwatch.Stop();
-            return new CommandExecutionResult
-            {
-                Command = commandLine,
-                WorkingDirectory = targetWorkDir,
-                ExitCode = -1,
-                CombinedOutput = $"Command failed to launch: {ex.Message}",
-                StandardError = ex.Message,
-                WallTimeSeconds = stopwatch.Elapsed.TotalSeconds
-            };
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
         }
+        sw.Stop();
+
+        var combined = (stdout + "\n" + stderr).Trim();
+        return new CommandExecutionResult
+        {
+            Command = commandLine,
+            WorkingDirectory = targetWorkDir,
+            ExitCode = process.HasExited ? process.ExitCode : -1,
+            StandardOutput = stdout.ToString().TrimEnd(),
+            StandardError = stderr.ToString().TrimEnd(),
+            CombinedOutput = combined,
+            WallTimeSeconds = sw.Elapsed.TotalSeconds
+        };
     }
 
     /// <summary>
@@ -339,17 +424,29 @@ public sealed class CodingTerminalEngine
     {
         if (string.IsNullOrEmpty(input)) return input;
 
-        // Use ExecApprovalSecretRedactor if available, with built-in regex fallbacks
         var output = input;
-
-        // Bearer / Token
         output = Regex.Replace(output, @"(bearer|token|apikey|api_key|password|secret)[\s:=]+([a-zA-Z0-9_\-\.]{8,})",
             "$1: [REDACTED]", RegexOptions.IgnoreCase);
-
-        // OpenAI / Anthropic key patterns
         output = Regex.Replace(output, @"sk-[a-zA-Z0-9_\-]{20,}", "sk-[REDACTED]");
         output = Regex.Replace(output, @"ghp_[a-zA-Z0-9]{20,}", "ghp_[REDACTED]");
 
         return output;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed) return;
+        _disposed = true;
+
+        _conPtyManager.OutputReceived -= OnConPtyOutputReceived;
+        if (_ownsConPtyManager)
+        {
+            await _conPtyManager.DisposeAsync().ConfigureAwait(false);
+        }
+        else if (_defaultSessionId != null)
+        {
+            await _conPtyManager.KillSessionAsync(_defaultSessionId).ConfigureAwait(false);
+        }
+        _sessionGate.Dispose();
     }
 }

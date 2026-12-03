@@ -80,6 +80,23 @@ public sealed class WindowsJobObject : IDisposable
         }
     }
 
+    public bool AssignProcessHandle(SafeProcessHandle processHandle)
+    {
+        if (_handle == null || _handle.IsInvalid || processHandle == null || processHandle.IsInvalid)
+        {
+            return false;
+        }
+
+        try
+        {
+            return AssignProcessToJobObject(_handle, processHandle);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public void Dispose()
     {
         if (_disposed) return;

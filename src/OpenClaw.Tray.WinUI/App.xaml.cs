@@ -457,6 +457,12 @@ public partial class App : Application, OpenClawTray.Services.IAppCommands, IPer
 
         try
         {
+            _services?.GetService<OpenClaw.Shared.Background.ISparkBackgroundWorker>()?.StopAsync().GetAwaiter().GetResult();
+        }
+        catch { }
+
+        try
+        {
             Interlocked.Exchange(ref _openTelemetryConnection, null)?.Dispose();
         }
         catch (Exception ex)
@@ -533,6 +539,17 @@ public partial class App : Application, OpenClawTray.Services.IAppCommands, IPer
 
         // WinUI-bound registrations are added here (not in the pure core) so the core
         // stays testable in a pure net10 project.
+        services.AddSingleton<TextToSpeechService>(sp => new TextToSpeechService(new AppLogger(), sp.GetRequiredService<SettingsManager>()));
+        services.AddSingleton<OpenClaw.Shared.Audio.Voice.IVoiceSessionCoordinator>(sp =>
+        {
+            var division = sp.GetRequiredService<OpenClaw.Shared.VoiceMode.IVoiceModeDivisionService>();
+            var tts = sp.GetRequiredService<TextToSpeechService>();
+            return new OpenClaw.Shared.Audio.Voice.UnifiedVoiceSessionCoordinator(
+                division,
+                (text, ct) => tts.SpeakAsync(new OpenClaw.Shared.Capabilities.TtsSpeakArgs { Text = text, Interrupt = true }, ct),
+                () => tts.StopSpeaking());
+        });
+        services.AddSingleton<OpenClaw.Shared.Study.Contracts.IStudyAudioRenderer>(sp => new StudyAudioRendererAdapter(sp.GetRequiredService<TextToSpeechService>()));
         services.AddSingleton<INavigationService>(new AppNavigationService(
             dispatcher,
             navigate: tag => ((IAppCommands)this).Navigate(tag),
@@ -934,6 +951,20 @@ public partial class App : Application, OpenClawTray.Services.IAppCommands, IPer
         // can never delay or preempt tray initialization. It only needs the
         // dispatcher + settings (created above) and failures are non-fatal.
         InitializeServiceProvider();
+        if (_services is not null)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    _ = _services.GetService<OpenClaw.Shared.Channels.SparkChannelIntakeDispatcher>();
+                    var bg = _services.GetService<OpenClaw.Shared.Background.ISparkBackgroundWorker>();
+                    if (bg != null)
+                        await bg.StartAsync().ConfigureAwait(false);
+                }
+                catch { }
+            });
+        }
         if (_localAiGatewayLifecycle.CanStartWslAutomatically)
             StartLocalAiRouterInBackground();
 

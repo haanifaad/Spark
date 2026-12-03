@@ -1,10 +1,13 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using OpenClaw.Shared.Browser;
 using OpenClaw.Shared.Specialists.Finance;
+using OpenClaw.Shared.Tools;
 
 namespace OpenClaw.Shared.Specialists.Shopping;
 
-/// <summary>
-/// Product item found across merchants with verified specs, prices, and return policies.
-/// </summary>
 public sealed class SparkProductOffer
 {
     public string OfferId { get; init; } = Guid.NewGuid().ToString("N");
@@ -12,15 +15,12 @@ public sealed class SparkProductOffer
     public required string MerchantName { get; init; }
     public required decimal Price { get; init; }
     public string Currency { get; init; } = "INR";
-    public string Rating { get; init; } = "4.5/5";
-    public string DeliveryTime { get; init; } = "Tomorrow by 5 PM";
-    public string ReturnPolicy { get; init; } = "7 days replacement or return";
+    public string Rating { get; init; } = string.Empty;
+    public string DeliveryTime { get; init; } = string.Empty;
+    public string ReturnPolicy { get; init; } = string.Empty;
     public string ProductUrl { get; init; } = string.Empty;
 }
 
-/// <summary>
-/// Shopping cart representation.
-/// </summary>
 public sealed class SparkShoppingCart
 {
     public string CartId { get; init; } = Guid.NewGuid().ToString("N");
@@ -32,46 +32,78 @@ public sealed class SparkShoppingCart
     public string Currency { get; init; } = "INR";
 }
 
+public sealed record SparkShoppingSearchResult(
+    IReadOnlyList<SparkProductOffer> Offers,
+    bool RequiresConfiguration,
+    string StatusMessage);
+
 /// <summary>
-/// Specialist Shopping Agent coordinating product comparison, cart preparation,
-/// and hosted checkout creation with backend spending limit enforcement.
+/// Honest Shopping Research Agent using <see cref="ISparkBrowserWorker"/> (Playwright v2)
+/// and fail-closed <see cref="ISpendingLimitsEngine"/> checkout halts. Zero hardcoded sample listings.
 /// </summary>
 public sealed class SparkShoppingAgent
 {
     private readonly ISpendingLimitsEngine _limitsEngine;
+    private readonly ISparkBrowserWorker? _browserWorker;
+    private readonly ISparkExternalConnector? _shoppingConnector;
 
-    public SparkShoppingAgent(ISpendingLimitsEngine limitsEngine)
+    public SparkShoppingAgent(
+        ISpendingLimitsEngine limitsEngine,
+        ISparkBrowserWorker? browserWorker = null,
+        ISparkExternalConnector? shoppingConnector = null)
     {
         _limitsEngine = limitsEngine ?? throw new ArgumentNullException(nameof(limitsEngine));
+        _browserWorker = browserWorker;
+        _shoppingConnector = shoppingConnector;
     }
 
-    public Task<IReadOnlyList<SparkProductOffer>> SearchAndCompareAsync(string productName, CancellationToken ct = default)
+    public async Task<SparkShoppingSearchResult> SearchAndCompareWithStatusAsync(
+        string productName,
+        CancellationToken ct = default)
     {
-        var offers = new List<SparkProductOffer>
+        if (_shoppingConnector != null)
         {
-            new()
+            var health = await _shoppingConnector.HealthCheckAsync(ct).ConfigureAwait(false);
+            if (!health.RequiresConfiguration && health.IsHealthy)
             {
-                ProductName = productName,
-                MerchantName = "Amazon India",
-                Price = 1899.00m,
-                Rating = "4.6/5 (12,400 ratings)",
-                DeliveryTime = "Tomorrow",
-                ReturnPolicy = "7 days return",
-                ProductUrl = "https://amazon.in/dp/example1"
-            },
-            new()
-            {
-                ProductName = productName,
-                MerchantName = "Flipkart",
-                Price = 1949.00m,
-                Rating = "4.4/5 (8,900 ratings)",
-                DeliveryTime = "2 Days",
-                ReturnPolicy = "7 days replacement",
-                ProductUrl = "https://flipkart.com/p/example2"
-            }
-        };
+                var raw = await _shoppingConnector.ExecuteActionAsync("search_offers", new Dictionary<string, object?>
+                {
+                    ["query"] = productName
+                }, ct).ConfigureAwait(false);
 
-        return Task.FromResult<IReadOnlyList<SparkProductOffer>>(offers);
+                if (raw is IReadOnlyList<SparkProductOffer> offers)
+                    return new SparkShoppingSearchResult(offers, false, $"Found {offers.Count} merchant offer(s).");
+            }
+        }
+
+        if (_browserWorker == null)
+        {
+            return new SparkShoppingSearchResult(
+                Array.Empty<SparkProductOffer>(),
+                true,
+                $"Shopping price comparison for '{productName}' requires Playwright browser research or a configured merchant connector.");
+        }
+
+        var ctxId = await _browserWorker.CreateContextAsync(new BrowserContextOptions(Headless: true), ct).ConfigureAwait(false);
+        try
+        {
+            var queryUrl = $"https://duckduckgo.com/?q={Uri.EscapeDataString(productName)}";
+            var snap = await _browserWorker.NavigateAndSnapshotAsync(ctxId, queryUrl, ct).ConfigureAwait(false);
+            return new SparkShoppingSearchResult(
+                Array.Empty<SparkProductOffer>(),
+                false,
+                $"Playwright opened live product research ({snap.Title}); extract verified merchant links from AX refs.");
+        }
+        finally
+        {
+            await _browserWorker.CloseContextAsync(ctxId, ct).ConfigureAwait(false);
+        }
+    }
+
+    public async Task<IReadOnlyList<SparkProductOffer>> SearchAndCompareAsync(string productName, CancellationToken ct = default)
+    {
+        var res = await SearchAndCompareWithStatusAsync(productName, ct).ConfigureAwait(false);
+        return res.Offers;
     }
 
     public Task<SparkShoppingCart> PrepareCartAsync(string merchantName, List<SparkProductOffer> items, decimal deliveryFee = 0.0m)
@@ -93,7 +125,7 @@ public sealed class SparkShoppingAgent
     {
         ArgumentNullException.ThrowIfNull(cart);
 
-        // Enforce backend spending limits before generating hosted checkout session
+        // Enforce fail-closed spending limits and halt in WaitingForUserAuthorization before any checkout action
         var transaction = await _limitsEngine.InitiateTransactionAsync(
             taskId,
             cart.MerchantName,

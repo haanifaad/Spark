@@ -9,6 +9,9 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using OpenClaw.Shared.Audio;
+using OpenClaw.Shared.Inference;
+using OpenClaw.Shared.Inference.Routing;
 using OpenClaw.Shared.Memory;
 using OpenClaw.Shared.Study.Contracts;
 using OpenClaw.Shared.Study.Domain;
@@ -18,11 +21,14 @@ namespace OpenClaw.Shared.Study.Knowledge;
 /// <summary>
 /// Production document ingestion service handling format validation, checksumming, text extraction,
 /// section boundaries, chunk preparation, embeddings, and atomic indexing into <see cref="IStudyDataStore"/>.
-/// Supports PDF, DOCX, PPTX, TXT, Markdown, Web URLs, YouTube URLs, Audio files, and Pasted Text.
+/// Supports PDF, DOCX, PPTX, EPUB, CSV, TXT, Markdown, Images, Web URLs, YouTube URLs, Audio files, and Pasted Text.
 /// </summary>
 public sealed class StudyDocumentIngestionService : IStudyDocumentIngestionService
 {
     private readonly IStudyDataStore _dataStore;
+    private readonly IStudyEmbeddingProvider? _embeddingProvider;
+    private readonly ISparkInferenceEngine? _inferenceEngine;
+    private readonly ISpeechToTextService? _speechToTextService;
     private static readonly HttpClient HttpClientInstance = new()
     {
         Timeout = TimeSpan.FromSeconds(25)
@@ -32,12 +38,20 @@ public sealed class StudyDocumentIngestionService : IStudyDocumentIngestionServi
     {
         ".txt", ".md", ".markdown", ".json", ".csv", ".html", ".htm",
         ".pdf", ".docx", ".pptx", ".epub",
-        ".mp3", ".wav", ".m4a", ".ogg"
+        ".mp3", ".wav", ".m4a", ".ogg",
+        ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"
     };
 
-    public StudyDocumentIngestionService(IStudyDataStore dataStore)
+    public StudyDocumentIngestionService(
+        IStudyDataStore dataStore,
+        IStudyEmbeddingProvider? embeddingProvider = null,
+        ISparkInferenceEngine? inferenceEngine = null,
+        ISpeechToTextService? speechToTextService = null)
     {
         _dataStore = dataStore ?? throw new ArgumentNullException(nameof(dataStore));
+        _embeddingProvider = embeddingProvider;
+        _inferenceEngine = inferenceEngine;
+        _speechToTextService = speechToTextService;
     }
 
     public async Task<StudyDocument> IngestFileAsync(
@@ -55,7 +69,12 @@ public sealed class StudyDocumentIngestionService : IStudyDocumentIngestionServi
         var ext = Path.GetExtension(filePath);
         if (!SupportedFileExtensions.Contains(ext))
         {
-            throw new NotSupportedException($"File format '{ext}' is not supported for educational ingestion. Supported formats: PDF, DOCX, PPTX, TXT, Markdown, HTML, EPUB, MP3, WAV, M4A, OGG.");
+            throw new NotSupportedException($"File format '{ext}' is not supported for educational ingestion. Supported formats: PDF, DOCX, PPTX, EPUB, CSV, TXT, Markdown, HTML, Images (PNG/JPG/WEBP/BMP), and Audio (WAV/MP3/M4A/OGG).");
+        }
+
+        if (ext is ".wav" or ".mp3" or ".m4a" or ".ogg")
+        {
+            return await IngestAudioFileAsync(filePath, userId, collectionId, ct).ConfigureAwait(false);
         }
 
         var fileInfo = new FileInfo(filePath);
@@ -147,8 +166,8 @@ public sealed class StudyDocumentIngestionService : IStudyDocumentIngestionServi
                 CreatedAtUtc: DateTime.UtcNow
             );
 
-            // 3. Chunk pages into semantic passages
-            var chunks = ChunkPages(docId, userId, pages);
+            // 3. Chunk pages into semantic passages and compute embeddings via configured provider
+            var chunks = await ChunkAndEmbedPagesAsync(docId, userId, pages, ct).ConfigureAwait(false);
 
             // 4. Persist document & chunks
             await _dataStore.SaveStudyDocumentAsync(doc, userId, ct);
@@ -202,7 +221,7 @@ public sealed class StudyDocumentIngestionService : IStudyDocumentIngestionServi
         var checksum = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sanitized))).ToLowerInvariant();
 
         var pages = SplitTextIntoPages(sanitized, linesPerPage: 45);
-        var chunks = ChunkPages(docId, userId, pages);
+        var chunks = await ChunkAndEmbedPagesAsync(docId, userId, pages, ct).ConfigureAwait(false);
 
         var doc = new StudyDocument(
             Id: docId,
@@ -395,29 +414,90 @@ public sealed class StudyDocumentIngestionService : IStudyDocumentIngestionServi
         var fileInfo = new FileInfo(filePath);
         var docId = "doc-" + Guid.NewGuid().ToString("N")[..12];
 
-        // Read audio header to determine basic properties
-        var headerBytes = new byte[Math.Min(1024, (int)fileInfo.Length)];
-        await using (var fs = File.OpenRead(filePath))
+        string checksum;
+        await using (var fsHash = File.OpenRead(filePath))
         {
-            _ = await fs.ReadAsync(headerBytes, ct);
+            checksum = Convert.ToHexString(await SHA256.HashDataAsync(fsHash, ct)).ToLowerInvariant();
         }
 
-        var checksum = Convert.ToHexString(await SHA256.HashDataAsync(File.OpenRead(filePath), ct)).ToLowerInvariant();
+        string? transcript = null;
+        string? errorMessage = null;
 
-        var sb = new StringBuilder();
-        sb.AppendLine($"# Audio Recording: {Path.GetFileNameWithoutExtension(fileInfo.Name)}");
-        sb.AppendLine($"File: {fileInfo.Name} ({fileInfo.Length / 1024} KB)");
-        sb.AppendLine($"Format: {ext.ToUpperInvariant()} Audio File");
-        sb.AppendLine();
-        sb.AppendLine("### Audio Transcription & Analysis Notes");
-        sb.AppendLine("This audio file has been registered in the Study Library as an acoustic source.");
-        sb.AppendLine("Key audio sections and conversational explanations can be generated using Studio Audio Overview.");
+        if (_speechToTextService != null && _speechToTextService.IsModelLoaded && ext == ".wav")
+        {
+            try
+            {
+                var wavBytes = await File.ReadAllBytesAsync(filePath, ct).ConfigureAwait(false);
+                if (wavBytes.Length > 44)
+                {
+                    int offset = (wavBytes[0] == 'R' && wavBytes[1] == 'I') ? 44 : 0;
+                    int pcmLen = wavBytes.Length - offset;
+                    var samples = new float[pcmLen / 2];
+                    AudioFormatConverter.Pcm16ToFloat(wavBytes.AsSpan(offset, pcmLen), samples);
+                    var segments = await _speechToTextService.TranscribeAsync(samples, "auto", ct).ConfigureAwait(false);
+                    if (segments.Count > 0)
+                    {
+                        var tb = new StringBuilder();
+                        tb.AppendLine($"# Audio Transcript: {Path.GetFileNameWithoutExtension(fileInfo.Name)}");
+                        foreach (var seg in segments)
+                        {
+                            tb.AppendLine($"[{(int)seg.Start.TotalMinutes:D2}:{seg.Start.Seconds:D2}] {seg.Text.Trim()}");
+                        }
+                        transcript = tb.ToString().Trim();
+                    }
+                    else
+                    {
+                        errorMessage = "Audio transcription completed but detected zero speech segments.";
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                errorMessage = $"Whisper audio transcription failed: {ex.Message}";
+            }
+        }
+        else
+        {
+            errorMessage = ext == ".wav"
+                ? "Speech-to-text unavailable: no Whisper model is currently loaded in SPARK Audio Settings."
+                : $"Direct transcription for '{ext}' audio requires a decoded PCM WAV stream and a loaded Whisper STT model.";
+        }
 
-        var content = sb.ToString();
-        var pages = new List<string> { content };
-        var chunks = ChunkPages(docId, userId, pages);
+        if (!string.IsNullOrWhiteSpace(transcript))
+        {
+            var pages = SplitTextIntoPages(transcript, linesPerPage: 45);
+            var chunks = await ChunkAndEmbedPagesAsync(docId, userId, pages, ct).ConfigureAwait(false);
 
-        var doc = new StudyDocument(
+            var okDoc = new StudyDocument(
+                Id: docId,
+                UserId: userId,
+                FileName: fileInfo.Name,
+                FilePath: filePath,
+                FileSizeBytes: fileInfo.Length,
+                Format: ext,
+                Title: Path.GetFileNameWithoutExtension(fileInfo.Name).Replace('_', ' '),
+                CollectionId: collectionId,
+                PageCount: pages.Count,
+                CharacterCount: transcript.Length,
+                Status: DocumentProcessingStatus.Indexed,
+                Sha256Checksum: checksum,
+                CreatedAtUtc: DateTime.UtcNow,
+                ProcessedAtUtc: DateTime.UtcNow,
+                Metadata: new Dictionary<string, string>
+                {
+                    ["IsAudioSource"] = "true",
+                    ["AudioFormat"] = ext,
+                    ["TranscriptionStatus"] = "Transcribed"
+                }
+            );
+
+            await _dataStore.SaveStudyDocumentAsync(okDoc, userId, ct);
+            await _dataStore.SaveDocumentChunksAsync(docId, chunks, userId, ct);
+            return okDoc;
+        }
+
+        // Honest error state: do not pretend an untranscribed audio binary has indexed transcripts
+        var failedDoc = new StudyDocument(
             Id: docId,
             UserId: userId,
             FileName: fileInfo.Name,
@@ -426,23 +506,22 @@ public sealed class StudyDocumentIngestionService : IStudyDocumentIngestionServi
             Format: ext,
             Title: Path.GetFileNameWithoutExtension(fileInfo.Name).Replace('_', ' '),
             CollectionId: collectionId,
-            PageCount: 1,
-            CharacterCount: content.Length,
-            Status: DocumentProcessingStatus.Indexed,
+            PageCount: 0,
+            CharacterCount: 0,
+            Status: DocumentProcessingStatus.Failed,
+            ErrorMessage: errorMessage,
             Sha256Checksum: checksum,
             CreatedAtUtc: DateTime.UtcNow,
-            ProcessedAtUtc: DateTime.UtcNow,
             Metadata: new Dictionary<string, string>
             {
                 ["IsAudioSource"] = "true",
-                ["AudioFormat"] = ext
+                ["AudioFormat"] = ext,
+                ["TranscriptionStatus"] = "Unavailable"
             }
         );
 
-        await _dataStore.SaveStudyDocumentAsync(doc, userId, ct);
-        await _dataStore.SaveDocumentChunksAsync(docId, chunks, userId, ct);
-
-        return doc;
+        await _dataStore.SaveStudyDocumentAsync(failedDoc, userId, ct);
+        return failedDoc;
     }
 
     public async Task<StudyDocument> ReprocessDocumentAsync(string documentId, string userId = "default", CancellationToken ct = default)
@@ -467,7 +546,7 @@ public sealed class StudyDocumentIngestionService : IStudyDocumentIngestionServi
                 return doc;
             }
 
-            var chunks = ChunkPages(doc.Id, userId, pages);
+            var chunks = await ChunkAndEmbedPagesAsync(doc.Id, userId, pages, ct).ConfigureAwait(false);
             await _dataStore.SaveDocumentChunksAsync(doc.Id, chunks, userId, ct);
 
             doc.PageCount = pages.Count;
@@ -480,7 +559,7 @@ public sealed class StudyDocumentIngestionService : IStudyDocumentIngestionServi
         else if (doc.Metadata.TryGetValue("RawContent", out var rawContent))
         {
             var pages = SplitTextIntoPages(rawContent, linesPerPage: 45);
-            var chunks = ChunkPages(doc.Id, userId, pages);
+            var chunks = await ChunkAndEmbedPagesAsync(doc.Id, userId, pages, ct).ConfigureAwait(false);
             await _dataStore.SaveDocumentChunksAsync(doc.Id, chunks, userId, ct);
 
             doc.PageCount = pages.Count;
@@ -505,11 +584,57 @@ public sealed class StudyDocumentIngestionService : IStudyDocumentIngestionServi
         return await _dataStore.GetProcessingJobAsync(jobId, userId, ct);
     }
 
+    public async Task<string> GetSourcePreviewAsync(string documentId, string userId = "default", CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(documentId);
+        var doc = await _dataStore.GetStudyDocumentAsync(documentId, userId, ct);
+        if (doc == null) return string.Empty;
+
+        var chunks = await _dataStore.GetDocumentChunksAsync(documentId, userId, ct);
+        if (chunks.Count == 0)
+        {
+            if (doc.Metadata.TryGetValue("RawContent", out var raw)) return raw;
+            return !string.IsNullOrWhiteSpace(doc.ErrorMessage) ? $"[Extraction Error]: {doc.ErrorMessage}" : string.Empty;
+        }
+
+        return string.Join("\n\n", chunks.OrderBy(c => c.ChunkIndex).Select(c => $"[Page {c.PageNumber}]\n{c.Content}"));
+    }
+
+    public async Task<IReadOnlyList<StudyDocument>> SearchSourcesAsync(string query, string userId = "default", CancellationToken ct = default)
+    {
+        var docs = await _dataStore.ListStudyDocumentsAsync(null, userId, ct);
+        if (string.IsNullOrWhiteSpace(query)) return docs.OrderByDescending(d => d.CreatedAtUtc).ToList();
+
+        var q = query.Trim();
+        var matchingIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var d in docs)
+        {
+            if (d.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                d.FileName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                d.Format.Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                matchingIds.Add(d.Id);
+            }
+        }
+
+        var chunks = await _dataStore.GetAllUserChunksAsync(userId, ct);
+        foreach (var c in chunks)
+        {
+            if (c.Content.Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                matchingIds.Add(c.DocumentId);
+            }
+        }
+
+        return docs.Where(d => matchingIds.Contains(d.Id)).OrderByDescending(d => d.CreatedAtUtc).ToList();
+    }
+
     // ══════════════════════════════════════════════════════════════════
     // Text Extraction & Chunking Logic
     // ══════════════════════════════════════════════════════════════════
 
-    private static async Task<(List<string> Pages, int TotalChars, string? ErrorMessage)> ExtractDocumentPagesAsync(string filePath, string format, CancellationToken ct)
+    private async Task<(List<string> Pages, int TotalChars, string? ErrorMessage)> ExtractDocumentPagesAsync(string filePath, string format, CancellationToken ct)
     {
         try
         {
@@ -550,18 +675,32 @@ public sealed class StudyDocumentIngestionService : IStudyDocumentIngestionServi
                 var pages = SplitTextIntoPages(text, linesPerPage: 45);
                 return (pages, text.Length, null);
             }
-            if (format is ".txt" or ".md" or ".markdown" or ".json" or ".csv")
+            if (format is ".csv")
+            {
+                var csvText = await File.ReadAllTextAsync(filePath, ct);
+                csvText = PIISanitizer.Sanitize(csvText);
+                var formattedCsv = FormatCsvAsStructuredText(csvText);
+                if (string.IsNullOrWhiteSpace(formattedCsv))
+                {
+                    return ([], 0, "CSV file contains no readable rows.");
+                }
+                var pages = SplitTextIntoPages(formattedCsv, linesPerPage: 45);
+                return (pages, formattedCsv.Length, null);
+            }
+            if (format is ".txt" or ".md" or ".markdown" or ".json")
             {
                 var rawText = await File.ReadAllTextAsync(filePath, ct);
                 rawText = PIISanitizer.Sanitize(rawText);
+                if (string.IsNullOrWhiteSpace(rawText))
+                {
+                    return ([], 0, "Text file is empty.");
+                }
                 var pages = SplitTextIntoPages(rawText, linesPerPage: 45);
                 return (pages, rawText.Length, null);
             }
-            if (format is ".mp3" or ".wav" or ".m4a" or ".ogg")
+            if (format is ".png" or ".jpg" or ".jpeg" or ".webp" or ".bmp" or ".gif")
             {
-                var fi = new FileInfo(filePath);
-                var audioNotice = $"[Audio Source: {fi.Name}, Size: {fi.Length / 1024} KB]";
-                return ([audioNotice], audioNotice.Length, null);
+                return await ExtractImageContentAsync(filePath, format, ct).ConfigureAwait(false);
             }
 
             // Fallback
@@ -687,11 +826,10 @@ public sealed class StudyDocumentIngestionService : IStudyDocumentIngestionServi
             return (pages, text.Length, null);
         }
 
-        // Image-only PDF or unextracted
+        // Scanned / image-only PDF: never pretend extraction succeeded
         if (detectedPageCount > 0)
         {
-            var notice = $"[Scanned or Image-Based PDF containing {detectedPageCount} pages. Text is not embedded as text characters.]";
-            return ([notice], notice.Length, null);
+            return ([], 0, $"Scanned or image-based PDF detected ({detectedPageCount} pages) with no extractable text streams. OCR or text-layered PDF required.");
         }
 
         return ([], 0, "PDF contains no readable text streams or embedded fonts.");
@@ -954,6 +1092,191 @@ public sealed class StudyDocumentIngestionService : IStudyDocumentIngestionServi
         return pages;
     }
 
+    private async Task<List<DocumentChunk>> ChunkAndEmbedPagesAsync(string docId, string userId, List<string> pages, CancellationToken ct)
+    {
+        var rawChunks = ChunkPages(docId, userId, pages);
+        if (rawChunks.Count == 0 || _embeddingProvider == null)
+        {
+            return rawChunks;
+        }
+
+        try
+        {
+            var settings = await _dataStore.GetStudyDivisionSettingsAsync(userId, ct).ConfigureAwait(false);
+            var embeddings = await _embeddingProvider.EmbedBatchAsync(
+                rawChunks.Select(c => c.Content).ToList(),
+                settings.EmbeddingProviderMode,
+                settings.OllamaEmbeddingModel,
+                ct).ConfigureAwait(false);
+
+            if (embeddings.Count == rawChunks.Count)
+            {
+                var updated = new List<DocumentChunk>(rawChunks.Count);
+                for (int i = 0; i < rawChunks.Count; i++)
+                {
+                    updated.Add(rawChunks[i] with { Embedding = embeddings[i].Vector });
+                }
+                return updated;
+            }
+        }
+        catch
+        {
+            // Keep deterministic embeddings already populated by ChunkPages
+        }
+
+        return rawChunks;
+    }
+
+    private static string FormatCsvAsStructuredText(string csv)
+    {
+        var lines = csv.Split(["\r\n", "\r", "\n"], StringSplitOptions.RemoveEmptyEntries);
+        if (lines.Length == 0) return string.Empty;
+
+        var headers = ParseCsvRow(lines[0]);
+        var sb = new StringBuilder();
+        sb.AppendLine($"### Table Columns: {string.Join(", ", headers)}");
+        for (int i = 1; i < lines.Length; i++)
+        {
+            var cells = ParseCsvRow(lines[i]);
+            var rowPairs = new List<string>();
+            for (int c = 0; c < Math.Max(headers.Count, cells.Count); c++)
+            {
+                var h = c < headers.Count ? headers[c] : $"Col{c + 1}";
+                var v = c < cells.Count ? cells[c] : string.Empty;
+                if (!string.IsNullOrWhiteSpace(v))
+                    rowPairs.Add($"{h}: {v}");
+            }
+            if (rowPairs.Count > 0)
+                sb.AppendLine($"- Row {i}: {string.Join(" | ", rowPairs)}");
+        }
+        return sb.ToString().Trim();
+    }
+
+    private static List<string> ParseCsvRow(string line)
+    {
+        var result = new List<string>();
+        var current = new StringBuilder();
+        bool inQuotes = false;
+        for (int i = 0; i < line.Length; i++)
+        {
+            var ch = line[i];
+            if (ch == '"')
+            {
+                if (inQuotes && i + 1 < line.Length && line[i + 1] == '"')
+                {
+                    current.Append('"');
+                    i++;
+                }
+                else
+                {
+                    inQuotes = !inQuotes;
+                }
+            }
+            else if (ch == ',' && !inQuotes)
+            {
+                result.Add(current.ToString().Trim());
+                current.Clear();
+            }
+            else
+            {
+                current.Append(ch);
+            }
+        }
+        result.Add(current.ToString().Trim());
+        return result;
+    }
+
+    private async Task<(List<string> Pages, int TotalChars, string? ErrorMessage)> ExtractImageContentAsync(
+        string filePath,
+        string format,
+        CancellationToken ct)
+    {
+        var bytes = await File.ReadAllBytesAsync(filePath, ct).ConfigureAwait(false);
+        if (bytes.Length == 0)
+        {
+            return ([], 0, "Image file is empty.");
+        }
+
+        var (width, height) = ReadImageDimensions(bytes, format);
+        var mimeType = format.ToLowerInvariant() switch
+        {
+            ".png" => "image/png",
+            ".jpg" or ".jpeg" => "image/jpeg",
+            ".webp" => "image/webp",
+            ".bmp" => "image/bmp",
+            ".gif" => "image/gif",
+            _ => "application/octet-stream"
+        };
+
+        if (_inferenceEngine != null)
+        {
+            try
+            {
+                var models = await _inferenceEngine.DiscoverAvailableModelsAsync(ct).ConfigureAwait(false);
+                var visionModel = models.FirstOrDefault(m => m.IsAvailable && (m.Capabilities & ModelCapability.Vision) != 0);
+                if (visionModel != null)
+                {
+                    var req = new SparkInferenceRequest
+                    {
+                        ModelId = visionModel.ModelId,
+                        TaskCategory = SparkTaskCategory.ImageUnderstanding,
+                        Messages =
+                        [
+                            new SparkInferenceMessage(
+                                "user",
+                                "Transcribe all legible text (OCR) verbatim from this educational image and summarize any diagrams, equations, or charts concisely.",
+                                Images: [new SparkImagePart(mimeType, Convert.ToBase64String(bytes))])
+                        ],
+                        SystemPrompt = "You are a precise OCR and educational diagram analyzer. Report only what is visually present.",
+                        Temperature = 0.1,
+                        MaxTokens = 2048
+                    };
+
+                    var completion = await _inferenceEngine.CompleteChatAsync(req, ct).ConfigureAwait(false);
+                    var cleaned = StudyContextBuilder.CleanThinkingContent(completion.Content);
+                    if (completion.Success && !string.IsNullOrWhiteSpace(cleaned))
+                    {
+                        var full = $"# Image Source: {Path.GetFileName(filePath)}\nDimensions: {width}x{height}\nModel OCR ({completion.ModelUsed}):\n\n{cleaned}";
+                        return ([full], full.Length, null);
+                    }
+                }
+            }
+            catch
+            {
+                // Fall through to honest failure notice below
+            }
+        }
+
+        return ([], 0, $"Image ({width}x{height}, {format.ToUpperInvariant()}) could not be OCR-indexed because no Vision-capable AI model (Gemini Vision / GPT-4o / Ollama LLaVA/Qwen-VL) is currently configured or reachable.");
+    }
+
+    private static (int Width, int Height) ReadImageDimensions(byte[] bytes, string format)
+    {
+        try
+        {
+            if (format.Equals(".png", StringComparison.OrdinalIgnoreCase) && bytes.Length >= 24 && bytes[0] == 0x89 && bytes[1] == 0x50)
+            {
+                int w = (bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19];
+                int h = (bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23];
+                return (w, h);
+            }
+            if (format.Equals(".bmp", StringComparison.OrdinalIgnoreCase) && bytes.Length >= 26 && bytes[0] == 0x42 && bytes[1] == 0x4D)
+            {
+                int w = BitConverter.ToInt32(bytes, 18);
+                int h = Math.Abs(BitConverter.ToInt32(bytes, 22));
+                return (w, h);
+            }
+            if (format.Equals(".gif", StringComparison.OrdinalIgnoreCase) && bytes.Length >= 10 && bytes[0] == 0x47 && bytes[1] == 0x49)
+            {
+                int w = BitConverter.ToUInt16(bytes, 6);
+                int h = BitConverter.ToUInt16(bytes, 8);
+                return (w, h);
+            }
+        }
+        catch { }
+        return (0, 0);
+    }
+
     private static List<DocumentChunk> ChunkPages(string docId, string userId, List<string> pages)
     {
         var chunks = new List<DocumentChunk>();
@@ -1000,7 +1323,18 @@ public sealed class StudyDocumentIngestionService : IStudyDocumentIngestionServi
                             CharEnd: chunkEnd
                         ));
                         currentBuffer.Clear();
-                        chunkStart = chunkEnd + 1;
+                        // Preserve ~15% tail overlap across chunks for context continuity (Open Notebook pattern)
+                        var overlapLen = Math.Min(120, Math.Max(40, (int)(content.Length * 0.15)));
+                        if (content.Length > overlapLen)
+                        {
+                            var overlapSlice = content[^overlapLen..].TrimStart();
+                            currentBuffer.AppendLine(overlapSlice);
+                            chunkStart = Math.Max(0, chunkEnd - overlapSlice.Length);
+                        }
+                        else
+                        {
+                            chunkStart = chunkEnd + 1;
+                        }
                     }
                 }
 

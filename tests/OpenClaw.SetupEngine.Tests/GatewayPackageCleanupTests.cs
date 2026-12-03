@@ -253,7 +253,7 @@ public sealed class GatewayPackageCleanupTests
         var result = await new CommandRunner(logger).RunAsync(
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
                 "WindowsPowerShell", "v1.0", "powershell.exe"),
-            ["-NoProfile", "-NonInteractive", "-File", harness], WorkerTimeout);
+            ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", harness], WorkerTimeout);
         Assert.False(result.TimedOut);
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.Equal(valid ? "valid" : "invalid", result.Stdout.Trim());
@@ -338,7 +338,7 @@ public sealed class GatewayPackageCleanupTests
         var result = await new CommandRunner(logger).RunAsync(
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
                 "WindowsPowerShell", "v1.0", "powershell.exe"),
-            ["-NoProfile", "-NonInteractive", "-File", harness], WorkerTimeout);
+            ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", harness], WorkerTimeout);
         Assert.False(result.TimedOut);
         Assert.True(result.ExitCode == 0, result.Stderr);
         using var output = JsonDocument.Parse(result.Stdout);

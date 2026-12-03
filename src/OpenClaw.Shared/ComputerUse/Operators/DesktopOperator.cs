@@ -13,10 +13,10 @@ using OpenClaw.Shared.ComputerUse.Types;
 namespace OpenClaw.Shared.ComputerUse.Operators;
 
 /// <summary>
-/// Native Windows desktop operator providing high-speed Win32 actuation and screen observation.
-/// Adapts UI-TARS nut.js operator principles into high-performance, native C# Windows P/Invoke calls.
+/// Native Windows desktop operator providing Per-Monitor V2 DPI grounding, VirtualDesktop
+/// SendInput actuation, UIA/HWND control tree inspection, and modifier cleanup.
 /// </summary>
-public sealed class DesktopOperator : IComputerUseOperator
+public sealed class DesktopOperator : IComputerUseOperator, IDesktopOperator
 {
     private readonly IOpenClawLogger? _logger;
     private Func<ScreenCaptureArgs, CancellationToken, Task<ScreenCaptureResult>>? _externalCaptureHandler;
@@ -92,6 +92,35 @@ public sealed class DesktopOperator : IComputerUseOperator
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint nInputs, [In] INPUT[] pInputs, int cbSize);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetProcessDpiAwarenessContext(IntPtr dpiContext);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+    [DllImport("user32.dll")]
+    private static extern bool LogicalToPhysicalPointForPerMonitorDPI(IntPtr hWnd, ref POINT lpPoint);
+
+    private delegate bool EnumChildProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumChildWindows(IntPtr hWndParent, EnumChildProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+    private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLong")]
+    private static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowEnabled(IntPtr hWnd);
 
     [DllImport("user32.dll")]
     private static extern short VkKeyScan(char ch);
@@ -185,11 +214,13 @@ public sealed class DesktopOperator : IComputerUseOperator
         public UIntPtr dwExtraInfo;
     }
 
+    private const int INPUT_MOUSE = 0;
     private const int INPUT_KEYBOARD = 1;
     private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
     private const uint KEYEVENTF_KEYUP = 0x0002;
     private const uint KEYEVENTF_UNICODE = 0x0004;
 
+    private const uint MOUSEEVENTF_MOVE = 0x0001;
     private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
     private const uint MOUSEEVENTF_LEFTUP = 0x0004;
     private const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
@@ -197,6 +228,14 @@ public sealed class DesktopOperator : IComputerUseOperator
     private const uint MOUSEEVENTF_MIDDLEDOWN = 0x0020;
     private const uint MOUSEEVENTF_MIDDLEUP = 0x0040;
     private const uint MOUSEEVENTF_WHEEL = 0x0800;
+    private const uint MOUSEEVENTF_VIRTUALDESK = 0x4000;
+    private const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
+    private const int SM_XVIRTUALSCREEN = 76;
+    private const int SM_YVIRTUALSCREEN = 77;
+    private const int SM_CXVIRTUALSCREEN = 78;
+    private const int SM_CYVIRTUALSCREEN = 79;
+    private const int GWL_STYLE = -16;
+    private const int ES_PASSWORD = 0x0020;
     private const uint SRCCOPY = 0x00CC0020;
     private const int MONITORINFOF_PRIMARY = 0x00000001;
 
@@ -436,6 +475,10 @@ public sealed class DesktopOperator : IComputerUseOperator
         {
             _logger?.Error($"[DesktopOperator] Execution failed: {ex.Message}", ex);
             return ActionExecutionOutput.Fail($"Execution error: {ex.Message}", sw.ElapsedMilliseconds);
+        }
+        finally
+        {
+            ReleaseAllModifierKeys();
         }
     }
 
@@ -736,6 +779,263 @@ public sealed class DesktopOperator : IComputerUseOperator
         int w = GetSystemMetrics(0); // SM_CXSCREEN
         int h = GetSystemMetrics(1); // SM_CYSCREEN
         return new Rectangle(0, 0, w > 0 ? w : 1920, h > 0 ? h : 1080);
+    }
+
+    public static void TryEnablePerMonitorV2Dpi()
+    {
+        try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
+    }
+
+    /// <summary>
+    /// UI-TARS smart_resize aligned to 28px patches within bounded pixel budget.
+    /// </summary>
+    public static (int Width, int Height) SmartResize(
+        int width,
+        int height,
+        int factor = 28,
+        int minPixels = 28 * 28,
+        int maxPixels = 1568 * 882)
+    {
+        if (width <= 0 || height <= 0) return (factor, factor);
+
+        double hBar = Math.Round((double)height / factor) * factor;
+        double wBar = Math.Round((double)width / factor) * factor;
+
+        if (hBar * wBar > maxPixels)
+        {
+            double beta = Math.Sqrt((double)(height * width) / maxPixels);
+            hBar = Math.Floor(height / beta / factor) * factor;
+            wBar = Math.Floor(width / beta / factor) * factor;
+        }
+        else if (hBar * wBar < minPixels)
+        {
+            double beta = Math.Sqrt((double)minPixels / (height * width));
+            hBar = Math.Ceiling(height * beta / factor) * factor;
+            wBar = Math.Ceiling(width * beta / factor) * factor;
+        }
+
+        return (Math.Max(factor, (int)wBar), Math.Max(factor, (int)hBar));
+    }
+
+    /// <summary>
+    /// Converts normalized [0..1000] VLM coordinates to physical pixels on an arbitrary DPI/origin monitor.
+    /// </summary>
+    public static Point NormalizedToPhysical(double normX, double normY, Rectangle monitorPhysicalBounds)
+    {
+        var clampedX = Math.Clamp(normX, 0.0, 1000.0);
+        var clampedY = Math.Clamp(normY, 0.0, 1000.0);
+        int px = monitorPhysicalBounds.X + (int)Math.Round((clampedX / 1000.0) * Math.Max(1, monitorPhysicalBounds.Width - 1));
+        int py = monitorPhysicalBounds.Y + (int)Math.Round((clampedY / 1000.0) * Math.Max(1, monitorPhysicalBounds.Height - 1));
+        return new Point(px, py);
+    }
+
+    /// <summary>
+    /// Converts physical virtual-desktop pixel coordinates into [0..65535] SendInput MOUSEEVENTF_VIRTUALDESK space.
+    /// </summary>
+    public static Point PhysicalToVirtualDesktopAbsolute(int physX, int physY, Rectangle virtualDesktopBounds)
+    {
+        int w = Math.Max(1, virtualDesktopBounds.Width);
+        int h = Math.Max(1, virtualDesktopBounds.Height);
+        int dx = (int)Math.Round(((physX - virtualDesktopBounds.X) * 65535.0) / Math.Max(1, w - 1));
+        int dy = (int)Math.Round(((physY - virtualDesktopBounds.Y) * 65535.0) / Math.Max(1, h - 1));
+        return new Point(Math.Clamp(dx, 0, 65535), Math.Clamp(dy, 0, 65535));
+    }
+
+    public Rectangle GetVirtualScreenBounds()
+    {
+        int x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        int y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        int w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        int h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        return w > 0 && h > 0 ? new Rectangle(x, y, w, h) : GetScreenBounds(0);
+    }
+
+    public void MoveVirtualDesktopPhysical(int physX, int physY)
+    {
+        var virt = GetVirtualScreenBounds();
+        var abs = PhysicalToVirtualDesktopAbsolute(physX, physY, virt);
+        var inputs = new[]
+        {
+            new INPUT
+            {
+                type = INPUT_MOUSE,
+                mkhi = new MOUSEKEYBDHARDWAREINPUT
+                {
+                    mi = new MOUSEINPUT
+                    {
+                        dx = abs.X,
+                        dy = abs.Y,
+                        dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
+                    }
+                }
+            }
+        };
+        SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
+    }
+
+    public void ReleaseAllModifierKeys()
+    {
+        try
+        {
+            ushort[] mods = [0x11, 0xA2, 0xA3, 0x10, 0xA0, 0xA1, 0x12, 0xA4, 0xA5, 0x5B, 0x5C];
+            var inputs = new INPUT[mods.Length];
+            for (int i = 0; i < mods.Length; i++)
+            {
+                inputs[i] = new INPUT
+                {
+                    type = INPUT_KEYBOARD,
+                    mkhi = new MOUSEKEYBDHARDWAREINPUT
+                    {
+                        ki = new KEYBDINPUT { wVk = mods[i], dwFlags = KEYEVENTF_KEYUP }
+                    }
+                };
+            }
+            SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
+        }
+        catch { }
+    }
+
+    public IReadOnlyList<UiaElementInfo> CaptureUiaControlTree(IntPtr rootHwnd)
+    {
+        var results = new List<UiaElementInfo>();
+        if (rootHwnd == IntPtr.Zero) rootHwnd = GetForegroundWindow();
+        if (rootHwnd == IntPtr.Zero) return results;
+
+        try
+        {
+            EnumChildWindows(rootHwnd, (child, _) =>
+            {
+                if (!IsWindowVisible(child)) return true;
+                if (!GetWindowRect(child, out var r)) return true;
+                int w = r.Right - r.Left;
+                int h = r.Bottom - r.Top;
+                if (w <= 0 || h <= 0) return true;
+
+                var clsSb = new StringBuilder(128);
+                _ = GetClassName(child, clsSb, clsSb.Capacity);
+                var clsName = clsSb.ToString();
+
+                var style = GetWindowLong32(child, GWL_STYLE);
+                bool isPassword = clsName.Contains("Edit", StringComparison.OrdinalIgnoreCase) && (style & ES_PASSWORD) != 0;
+
+                var txtSb = new StringBuilder(256);
+                if (!isPassword) _ = GetWindowText(child, txtSb, txtSb.Capacity);
+
+                results.Add(new UiaElementInfo(
+                    AutomationId: $"hwnd_{child.ToInt64():X}",
+                    Name: isPassword ? "[PASSWORD_FIELD]" : txtSb.ToString(),
+                    ControlType: clsName,
+                    BoundingRectangle: new Rectangle(r.Left, r.Top, w, h),
+                    IsEnabled: IsWindowEnabled(child),
+                    IsPassword: isPassword));
+
+                return results.Count < 100;
+            }, IntPtr.Zero);
+        }
+        catch { }
+        return results;
+    }
+
+    public async Task<DesktopObservation> ObserveAsync(DesktopObserveOptions options, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        TryEnablePerMonitorV2Dpi();
+
+        var uiaElements = options.IncludeUiaTree ? CaptureUiaControlTree(IntPtr.Zero) : Array.Empty<UiaElementInfo>();
+        bool passwordDetected = uiaElements.Any(e => e.IsPassword);
+
+        var monitorBounds = GetScreenBounds(options.MonitorIndex);
+        if (options.RedactPasswordScreens && passwordDetected)
+        {
+            return new DesktopObservation(
+                ResizedPng: Array.Empty<byte>(),
+                CaptureWidth: monitorBounds.Width,
+                CaptureHeight: monitorBounds.Height,
+                VirtualOriginX: monitorBounds.X,
+                VirtualOriginY: monitorBounds.Y,
+                DpiScaleFactor: 1.0,
+                InteractiveElements: uiaElements,
+                PasswordControlDetected: true);
+        }
+
+        var cap = await CaptureScreenshotAsync(options.MonitorIndex, options.MaxWidth, 85, ct).ConfigureAwait(false);
+        var rawBytes = string.IsNullOrEmpty(cap.Base64) ? Array.Empty<byte>() : Convert.FromBase64String(cap.Base64);
+        var virt = GetVirtualScreenBounds();
+
+        return new DesktopObservation(
+            ResizedPng: rawBytes,
+            CaptureWidth: cap.Width,
+            CaptureHeight: cap.Height,
+            VirtualOriginX: virt.X,
+            VirtualOriginY: virt.Y,
+            DpiScaleFactor: monitorBounds.Width > 0 ? Math.Round(cap.Width / (double)monitorBounds.Width, 2) : 1.0,
+            InteractiveElements: uiaElements,
+            PasswordControlDetected: false);
+    }
+
+    public Task<UiaElementInfo?> TryFindUiaElementAsync(string automationIdOrName, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        var elements = CaptureUiaControlTree(IntPtr.Zero);
+        var found = elements.FirstOrDefault(e =>
+            e.AutomationId.Equals(automationIdOrName, StringComparison.OrdinalIgnoreCase) ||
+            e.Name.Contains(automationIdOrName, StringComparison.OrdinalIgnoreCase));
+        return Task.FromResult(found);
+    }
+
+    public async Task ExecuteActionAsync(NormalizedDesktopAction action, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        TryEnablePerMonitorV2Dpi();
+
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(action.TargetUiaNameOrId))
+            {
+                var uia = await TryFindUiaElementAsync(action.TargetUiaNameOrId, ct).ConfigureAwait(false);
+                if (uia != null)
+                {
+                    if (uia.IsPassword)
+                        throw new InvalidOperationException("Automated typing into password field blocked cleanly (IsPassword=true).");
+
+                    int cx = uia.BoundingRectangle.X + uia.BoundingRectangle.Width / 2;
+                    int cy = uia.BoundingRectangle.Y + uia.BoundingRectangle.Height / 2;
+                    MoveVirtualDesktopPhysical(cx, cy);
+                    if (action.ActionType is ComputerUseActionType.Click or ComputerUseActionType.DoubleClick or ComputerUseActionType.RightClick)
+                    {
+                        await ClickAsync(cx, cy, action.ActionType, ct).ConfigureAwait(false);
+                        return;
+                    }
+                }
+            }
+
+            var bounds = GetScreenBounds(0);
+            var targetPt = NormalizedToPhysical(action.NormX, action.NormY, bounds);
+            MoveVirtualDesktopPhysical(targetPt.X, targetPt.Y);
+
+            switch (action.ActionType)
+            {
+                case ComputerUseActionType.Click:
+                case ComputerUseActionType.DoubleClick:
+                case ComputerUseActionType.RightClick:
+                case ComputerUseActionType.MiddleClick:
+                    await ClickAsync(targetPt.X, targetPt.Y, action.ActionType, ct).ConfigureAwait(false);
+                    break;
+                case ComputerUseActionType.TypeText when !string.IsNullOrEmpty(action.TextContent):
+                    await TypeTextAsync(action.TextContent, ct).ConfigureAwait(false);
+                    break;
+                case ComputerUseActionType.Hotkey when !string.IsNullOrEmpty(action.Key):
+                    await HotkeyAsync(action.Key, ct).ConfigureAwait(false);
+                    break;
+                case ComputerUseActionType.Scroll:
+                    await ScrollAsync(targetPt.X, targetPt.Y, ScrollDirection.Down, 500, ct).ConfigureAwait(false);
+                    break;
+            }
+        }
+        finally
+        {
+            ReleaseAllModifierKeys();
+        }
     }
 
     private static ushort ResolveVirtualKey(string key) => key.ToLowerInvariant() switch

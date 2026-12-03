@@ -124,9 +124,10 @@ public sealed class SpeechToTextService : ISpeechToTextService
         // public docs advertise; normalize down here so Whisper actually
         // sees something it understands.
         var whisperLang = NormalizeForWhisper(language);
+        int workerThreads = Math.Max(1, Math.Min(8, Environment.ProcessorCount / 2));
         var builder = _factory.CreateBuilder()
             .WithLanguage(whisperLang)
-            .WithThreads(Math.Max(1, Environment.ProcessorCount / 2));
+            .WithThreads(workerThreads);
 
         using var processor = builder.Build();
 
@@ -136,7 +137,7 @@ public sealed class SpeechToTextService : ISpeechToTextService
         await foreach (var segment in processor.ProcessAsync(wavStream, cancellationToken).ConfigureAwait(false))
         {
             var text = segment.Text?.Trim();
-            if (!string.IsNullOrEmpty(text))
+            if (!string.IsNullOrEmpty(text) && !IsLikelyWhisperHallucination(text))
             {
                 results.Add(new TranscriptionResult
                 {
@@ -149,6 +150,87 @@ public sealed class SpeechToTextService : ISpeechToTextService
         }
 
         return results;
+    }
+
+    private static readonly string[] KnownHallucinationMarkers =
+    [
+        "[blank_audio]",
+        "(blank audio)",
+        "[inaudible]",
+        "[silence]",
+        "[music]",
+        "(music)",
+        "[applause]",
+        "[laughter]",
+        "thanks for watching",
+        "thank you for watching",
+        "please subscribe",
+        "like and subscribe",
+        "subtitles by",
+        "captions by",
+        "amara.org",
+        "transcribed by",
+        "mbc 뉴스"
+    ];
+
+    /// <summary>
+    /// Filters common Whisper silence/noise hallucinations and extreme consecutive phrase loops
+    /// before segments reach the conversation loop or UI.
+    /// </summary>
+    public static bool IsLikelyWhisperHallucination(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return true;
+
+        var trimmed = text.Trim();
+        // Pure punctuation / non-alphanumeric noise
+        bool hasAlphaNum = false;
+        foreach (var ch in trimmed)
+        {
+            if (char.IsLetterOrDigit(ch)) { hasAlphaNum = true; break; }
+        }
+        if (!hasAlphaNum)
+            return true;
+
+        var lower = trimmed.ToLowerInvariant().TrimEnd('.', '!', '?', ' ');
+        foreach (var marker in KnownHallucinationMarkers)
+        {
+            if (lower == marker || lower.Contains(marker, StringComparison.Ordinal))
+                return true;
+        }
+
+        // Detect degenerate token repetition loops (e.g. "you you you you you" or "thank you thank you thank you thank you")
+        var tokens = lower.Split(new[] { ' ', '\t', ',', '.' }, StringSplitOptions.RemoveEmptyEntries);
+        if (tokens.Length >= 4)
+        {
+            int streak = 1;
+            for (int i = 1; i < tokens.Length; i++)
+            {
+                if (tokens[i] == tokens[i - 1])
+                {
+                    streak++;
+                    if (streak >= 4) return true;
+                }
+                else
+                {
+                    streak = 1;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    public static List<TranscriptionResult> FilterHallucinatedSegments(IEnumerable<TranscriptionResult> segments)
+    {
+        var filtered = new List<TranscriptionResult>();
+        if (segments is null) return filtered;
+        foreach (var seg in segments)
+        {
+            if (seg != null && !IsLikelyWhisperHallucination(seg.Text))
+                filtered.Add(seg);
+        }
+        return filtered;
     }
 
     /// <summary>

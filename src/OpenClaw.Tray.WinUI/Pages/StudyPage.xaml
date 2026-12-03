@@ -1,34 +1,42 @@
-<?xml version="1.0" encoding="utf-8"?>
 <Page
     x:Class="OpenClawTray.Pages.StudyPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d">
 
     <Page.Resources>
-        <Style x:Key="MonospaceTextStyle" TargetType="TextBlock">
-            <Setter Property="FontFamily" Value="Consolas, Cascadia Code, Courier New"/>
-            <Setter Property="FontSize" Value="13"/>
-            <Setter Property="IsTextSelectionEnabled" Value="True"/>
-        </Style>
-
         <!-- ══════════════════════════════════════════════════════════════ -->
-        <!-- Dialogs & Drawers                                              -->
+        <!-- Dialogs & Drawers (MUST stay in Page.Resources, never Grid)    -->
         <!-- ══════════════════════════════════════════════════════════════ -->
 
-        <!-- New Notebook Dialog -->
         <ContentDialog x:Name="NewNotebookDialog"
                        Title="Create New Notebook"
                        PrimaryButtonText="Create"
                        CloseButtonText="Cancel"
                        DefaultButton="Primary">
             <StackPanel Spacing="12" MinWidth="420">
-                <TextBlock Text="Enter the notebook details to organize sources, notes, and studio artifacts." Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                <TextBox x:Name="NewNotebookTitleTextBox" Header="Notebook Title" PlaceholderText="e.g. Quantum Computing, NCERT Physics 12, Microservices Architecture..."/>
-                <TextBox x:Name="NewNotebookDescTextBox" Header="Description (Optional)" PlaceholderText="Brief summary of research scope or learning objectives..." AcceptsReturn="True" MinHeight="60"/>
+                <TextBlock Text="Organize isolated sources, grounded AI chat history, notes, flashcards, quizzes, and audio overviews."
+                           Style="{StaticResource CaptionTextBlockStyle}"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           TextWrapping="Wrap"/>
+                <TextBox x:Name="NewNotebookTitleTextBox" Header="Notebook Title" PlaceholderText="e.g. Quantum Mechanics, NCERT Physics 12, Distributed Systems..."/>
+                <TextBox x:Name="NewNotebookDescTextBox" Header="Description (Optional)" PlaceholderText="Brief summary of study goals..." AcceptsReturn="True" MinHeight="60"/>
             </StackPanel>
         </ContentDialog>
 
-        <!-- Add Source Dialog -->
+        <ContentDialog x:Name="RenameNotebookDialog"
+                       Title="Rename Notebook"
+                       PrimaryButtonText="Save Changes"
+                       CloseButtonText="Cancel"
+                       DefaultButton="Primary">
+            <StackPanel Spacing="12" MinWidth="420">
+                <TextBox x:Name="RenameNotebookTitleTextBox" Header="Notebook Title"/>
+                <TextBox x:Name="RenameNotebookDescTextBox" Header="Description" AcceptsReturn="True" MinHeight="60"/>
+            </StackPanel>
+        </ContentDialog>
+
         <ContentDialog x:Name="AddSourceDialog"
                        Title="Add Source to Notebook"
                        PrimaryButtonText="Ingest Source"
@@ -40,47 +48,48 @@
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
                 <SelectorBar x:Name="SourceTypeSelectorBar" Grid.Row="0" SelectionChanged="OnSourceTypeSelectionChanged">
-                    <SelectorBarItem x:Name="SourceTypeFileItem" Text="File Upload" Tag="file"/>
+                    <SelectorBarItem x:Name="SourceTypeFileItem" Text="File Upload" Tag="file" IsSelected="True"/>
                     <SelectorBarItem x:Name="SourceTypeWebItem" Text="Web URL" Tag="web"/>
                     <SelectorBarItem x:Name="SourceTypeYouTubeItem" Text="YouTube" Tag="youtube"/>
                     <SelectorBarItem x:Name="SourceTypeTextItem" Text="Pasted Text" Tag="text"/>
                 </SelectorBar>
 
                 <StackPanel Grid.Row="1" Spacing="10" Margin="0,8,0,0">
-                    <!-- File Upload Option -->
                     <StackPanel x:Name="FileUploadPanel" Spacing="8">
-                        <TextBlock Text="Supported formats: PDF, DOCX, PPTX, TXT, Markdown, MP3/WAV Audio" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        <TextBlock Text="Supported: PDF, DOCX, PPTX, EPUB, CSV, TXT, Markdown, HTML, Images (PNG/JPG/WEBP/BMP), Audio (WAV/MP3/M4A)"
+                                   Style="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   TextWrapping="Wrap"/>
                         <Button x:Name="BrowseFileButton" Click="OnBrowseFileClicked" Style="{StaticResource AccentButtonStyle}">
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <FontIcon Glyph="&#xE8E5;" FontSize="13"/>
                                 <TextBlock Text="Browse File from Disk..."/>
                             </StackPanel>
                         </Button>
-                        <TextBlock x:Name="SelectedFilePathText" Text="No file chosen" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                        <TextBlock x:Name="SelectedFilePathText" Text="No file chosen" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorTertiaryBrush}" TextWrapping="Wrap"/>
                     </StackPanel>
 
-                    <!-- Web URL Option -->
                     <StackPanel x:Name="WebUrlPanel" Spacing="8" Visibility="Collapsed">
                         <TextBox x:Name="WebUrlTextBox" Header="Website URL" PlaceholderText="https://example.com/research-paper"/>
                         <TextBox x:Name="WebUrlTitleTextBox" Header="Custom Title (Optional)" PlaceholderText="Title override..."/>
                     </StackPanel>
 
-                    <!-- YouTube Option -->
                     <StackPanel x:Name="YouTubePanel" Spacing="8" Visibility="Collapsed">
                         <TextBox x:Name="YouTubeUrlTextBox" Header="YouTube Video URL" PlaceholderText="https://www.youtube.com/watch?v=..."/>
-                        <TextBlock Text="Transcripts and video metadata will be automatically parsed and indexed." Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        <TextBlock Text="Captions and metadata are extracted and indexed with timestamps when publicly available."
+                                   Style="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   TextWrapping="Wrap"/>
                     </StackPanel>
 
-                    <!-- Pasted Text Option -->
                     <StackPanel x:Name="PastedTextPanel" Spacing="8" Visibility="Collapsed">
-                        <TextBox x:Name="PastedTextTitleTextBox" Header="Source Title" PlaceholderText="e.g. Lecture 4 Notes, Code Documentation..."/>
-                        <TextBox x:Name="PastedTextContentTextBox" Header="Content" PlaceholderText="Paste lecture notes, study summaries, or reference excerpts..." AcceptsReturn="True" MinHeight="140"/>
+                        <TextBox x:Name="PastedTextTitleTextBox" Header="Source Title" PlaceholderText="e.g. Lecture 4 Notes, Code Reference..."/>
+                        <TextBox x:Name="PastedTextContentTextBox" Header="Content" PlaceholderText="Paste lecture notes, articles, or excerpts..." AcceptsReturn="True" MinHeight="140"/>
                     </StackPanel>
                 </StackPanel>
             </Grid>
         </ContentDialog>
 
-        <!-- Citation Proof Drawer / Modal -->
         <ContentDialog x:Name="CitationProofDialog"
                        Title="Verified Source Passage Proof"
                        PrimaryButtonText="Done"
@@ -88,33 +97,44 @@
             <StackPanel Spacing="12" MinWidth="520">
                 <Border Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="6" Padding="12">
                     <StackPanel Spacing="4">
-                        <TextBlock x:Name="CitationProofDocTitle" Text="Document: Title" Style="{StaticResource BodyStrongTextBlockStyle}"/>
-                        <TextBlock x:Name="CitationProofLocation" Text="Page 1 § Section Heading" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
+                        <TextBlock x:Name="CitationProofDocTitle" Text="Source: Title" Style="{StaticResource BodyStrongTextBlockStyle}"/>
+                        <TextBlock x:Name="CitationProofLocation" Text="Page 1" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
                     </StackPanel>
                 </Border>
                 <TextBlock Text="Verbatim Ingested Passage:" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold"/>
                 <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6" Padding="12">
-                    <ScrollViewer MaxHeight="240" VerticalScrollBarVisibility="Auto">
-                        <TextBlock x:Name="CitationProofSnippet" Text="Verbatim excerpt text..." Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                    <ScrollViewer MaxHeight="260" VerticalScrollBarVisibility="Auto">
+                        <TextBlock x:Name="CitationProofSnippet" Text="Verbatim excerpt..." Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
                     </ScrollViewer>
                 </Border>
-                <TextBlock Text="🛡️ This passage was indexed from the original file bytes and verified against the RAG chunk index." Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                <TextBlock Text="Verified directly against indexed source chunks in the active notebook." Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
             </StackPanel>
         </ContentDialog>
 
-        <!-- Note Editor Dialog -->
         <ContentDialog x:Name="NoteEditorDialog"
                        Title="Create Notebook Note"
                        PrimaryButtonText="Save Note"
                        CloseButtonText="Cancel"
                        DefaultButton="Primary">
             <StackPanel Spacing="10" MinWidth="480">
-                <TextBox x:Name="NoteTitleTextBox" Header="Note Title" PlaceholderText="e.g. Key Takeaways, Exam Equations..."/>
+                <TextBox x:Name="NoteTitleTextBox" Header="Note Title" PlaceholderText="e.g. Key Takeaways, Exam Formulas..."/>
                 <TextBox x:Name="NoteContentTextBox" Header="Note Content" PlaceholderText="Write notes or paste synthesis..." AcceptsReturn="True" MinHeight="140"/>
             </StackPanel>
         </ContentDialog>
 
-        <!-- NCERT Board Question Modal Dialog -->
+        <ContentDialog x:Name="ManualFlashcardDialog"
+                       Title="Add Manual Flashcard"
+                       PrimaryButtonText="Add Card"
+                       CloseButtonText="Cancel"
+                       DefaultButton="Primary">
+            <StackPanel Spacing="10" MinWidth="460">
+                <TextBox x:Name="ManualCardFrontTextBox" Header="Front (Question / Prompt)" AcceptsReturn="True" MinHeight="64"/>
+                <TextBox x:Name="ManualCardBackTextBox" Header="Back (Answer / Explanation)" AcceptsReturn="True" MinHeight="84"/>
+                <TextBox x:Name="ManualCardTopicTextBox" Header="Topic Tag (Optional)" PlaceholderText="e.g. Optics, Algorithms..."/>
+                <TextBox x:Name="ManualCardHintTextBox" Header="Hint (Optional)"/>
+            </StackPanel>
+        </ContentDialog>
+
         <ContentDialog x:Name="BoardQuestionDialog"
                        Title="NCERT Board-Style Questions &amp; Marking Scheme"
                        PrimaryButtonText="Close"
@@ -124,7 +144,7 @@
             </ScrollViewer>
         </ContentDialog>
 
-        <!-- Existing Modals -->
+        <!-- Required SPARK Test Contract Dialogs -->
         <ContentDialog x:Name="SkillsExplorerDialog" Title="Skills Registry" PrimaryButtonText="Close">
             <ScrollViewer MinWidth="560" MaxHeight="400"><StackPanel x:Name="SkillsListDisplayPanel" Spacing="6"/></ScrollViewer>
         </ContentDialog>
@@ -137,516 +157,923 @@
         <ContentDialog x:Name="CommandHelpDialog" Title="Slash Command Reference" PrimaryButtonText="Close">
             <ScrollViewer MinWidth="560" MaxHeight="400"><StackPanel x:Name="CommandHelpListPanel" Spacing="6"/></ScrollViewer>
         </ContentDialog>
+        <ContentDialog x:Name="ConfirmationDialog" Title="Confirm Action" PrimaryButtonText="Confirm" CloseButtonText="Cancel" DefaultButton="Close">
+            <TextBlock x:Name="ConfirmationDialogMessage" Text="Are you sure you want to proceed?" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap"/>
+        </ContentDialog>
+        <ContentDialog x:Name="KnowledgeLibraryDialog" Title="Knowledge Library" PrimaryButtonText="Close">
+            <ScrollViewer MinWidth="560" MaxHeight="400"><StackPanel x:Name="KnowledgeLibraryDisplayPanel" Spacing="6"/></ScrollViewer>
+        </ContentDialog>
+        <ContentDialog x:Name="GroundedSearchDialog" Title="Grounded Source Search" PrimaryButtonText="Close">
+            <ScrollViewer MinWidth="560" MaxHeight="400"><StackPanel x:Name="GroundedSearchDisplayPanel" Spacing="6"/></ScrollViewer>
+        </ContentDialog>
+        <ContentDialog x:Name="ResearchWorkspaceDialog" Title="Research Workspace" PrimaryButtonText="Close">
+            <ScrollViewer MinWidth="560" MaxHeight="400"><StackPanel x:Name="ResearchWorkspaceDisplayPanel" Spacing="6"/></ScrollViewer>
+        </ContentDialog>
     </Page.Resources>
 
     <Grid Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/> <!-- Row 0: Header & Notebook Switcher -->
-            <RowDefinition Height="Auto"/> <!-- Row 1: Teaching Controls & Grounding Filters -->
-            <RowDefinition Height="Auto"/> <!-- Row 2: Progress & InfoBar -->
-            <RowDefinition Height="*"/>    <!-- Row 3: 3-Panel NotebookLM Workspace -->
+            <RowDefinition Height="Auto"/> <!-- Row 0: Header, Notebook Selector & Quick Actions -->
+            <RowDefinition Height="Auto"/> <!-- Row 1: Study Sub-Navigation Bar (Home, Workspace, Sources, Studio Sections...) -->
+            <RowDefinition Height="Auto"/> <!-- Row 2: Progress & Notification InfoBar -->
+            <RowDefinition Height="*"/>    <!-- Row 3: Active Study Section Container -->
             <RowDefinition Height="Auto"/> <!-- Row 4: Status Footer -->
         </Grid.RowDefinitions>
 
-        <!-- ═════════ Row 0: Top Header & Notebook Bar ═════════ -->
+        <!-- ═════════ Row 0: Top Header & Notebook Controls ═════════ -->
         <Border Grid.Row="0"
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="0,0,0,1"
                 Padding="16,8,16,8">
-            <Grid ColumnSpacing="12">
+            <Grid ColumnSpacing="10">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
 
-                <!-- Left: Title -->
                 <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                     <FontIcon Glyph="&#xE82D;" FontSize="20" Foreground="{ThemeResource AccentFillColorDefaultBrush}"/>
                     <StackPanel>
                         <TextBlock Text="SPARK Study" Style="{StaticResource SubtitleTextBlockStyle}"/>
-                        <TextBlock Text="NotebookLM-Inspired Grounded AI Research &amp; Learning Studio" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        <TextBlock x:Name="HeaderSubtitleText" Text="AI Research, Knowledge &amp; Learning Workspace" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                     </StackPanel>
                 </StackPanel>
 
-                <!-- Middle: Notebook Selector & Badges -->
-                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="16,0,0,0">
-                    <ComboBox x:Name="NotebookComboBox" SelectionChanged="OnNotebookSelectionChanged" MinWidth="220" PlaceholderText="Select Notebook...">
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="12,0,0,0">
+                    <ComboBox x:Name="NotebookComboBox" SelectionChanged="OnNotebookSelectionChanged" MinWidth="200" PlaceholderText="Select Notebook...">
                         <ComboBox.ItemTemplate>
                             <DataTemplate>
                                 <TextBlock Text="{Binding Title}"/>
                             </DataTemplate>
                         </ComboBox.ItemTemplate>
                     </ComboBox>
-                    <Button x:Name="NewNotebookButton" Click="OnNewNotebookClicked" ToolTipService.ToolTip="Create a new notebook workspace">
+                    <Button x:Name="NewNotebookButton" Click="OnNewNotebookClicked" ToolTipService.ToolTip="Create Notebook">
                         <StackPanel Orientation="Horizontal" Spacing="4">
                             <FontIcon Glyph="&#xE710;" FontSize="11"/>
-                            <TextBlock Text="New"/>
+                            <TextBlock Text="New" FontSize="12"/>
                         </StackPanel>
                     </Button>
+                    <Button x:Name="RenameNotebookButton" Click="OnRenameNotebookClicked" ToolTipService.ToolTip="Rename Notebook">
+                        <FontIcon Glyph="&#xE8AC;" FontSize="12"/>
+                    </Button>
+                    <Button x:Name="DuplicateNotebookButton" Click="OnDuplicateNotebookClicked" ToolTipService.ToolTip="Duplicate Notebook">
+                        <FontIcon Glyph="&#xE8C8;" FontSize="12"/>
+                    </Button>
+                    <Button x:Name="ExportNotebookButton" Click="OnExportNotebookClicked" ToolTipService.ToolTip="Export Notebook Markdown">
+                        <FontIcon Glyph="&#xEDE1;" FontSize="12"/>
+                    </Button>
+                    <Button x:Name="DeleteNotebookButton" Click="OnDeleteNotebookClicked" ToolTipService.ToolTip="Delete Notebook">
+                        <FontIcon Glyph="&#xE74D;" FontSize="12"/>
+                    </Button>
                     <Border Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="4" Padding="8,4,8,4">
-                        <TextBlock x:Name="ActiveSourcesBadge" Text="0 Sources Active" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
-                    </Border>
-                    <Border Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="4" Padding="8,4,8,4">
-                        <TextBlock x:Name="GroundedStatusBadge" Text="Grounded RAG: Ready" Style="{StaticResource CaptionTextBlockStyle}"/>
+                        <TextBlock x:Name="ActiveSourcesBadge" Text="0 Active" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
                     </Border>
                 </StackPanel>
 
-                <!-- Right: Quick Links -->
                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <ComboBox x:Name="ActiveModelComboBox" SelectionChanged="OnActiveModelChanged" MinWidth="170" PlaceholderText="AI Model (Auto)"/>
                     <Button x:Name="AddSourceTopButton" Click="OnAddSourceClicked" Style="{StaticResource AccentButtonStyle}">
                         <StackPanel Orientation="Horizontal" Spacing="6">
                             <FontIcon Glyph="&#xE8B7;" FontSize="13"/>
                             <TextBlock Text="Add Source"/>
                         </StackPanel>
                     </Button>
-                    <Button x:Name="SkillsExplorerButton" Click="OnSkillsExplorerClicked" ToolTipService.ToolTip="View Skills">
+                    <Button x:Name="SkillsExplorerButton" Click="OnSkillsExplorerClicked" ToolTipService.ToolTip="Study Skills">
                         <FontIcon Glyph="&#xE7BE;" FontSize="13"/>
                     </Button>
-                    <Button x:Name="ToolsExplorerButton" Click="OnToolsExplorerClicked" ToolTipService.ToolTip="View Tools">
+                    <Button x:Name="ToolsExplorerButton" Click="OnToolsExplorerClicked" ToolTipService.ToolTip="Study Tools">
                         <FontIcon Glyph="&#xEC7A;" FontSize="13"/>
                     </Button>
                     <Button x:Name="HistoryButton" Click="OnExecutionHistoryClicked" ToolTipService.ToolTip="Audit History">
                         <FontIcon Glyph="&#xE81C;" FontSize="13"/>
                     </Button>
-                    <Button x:Name="RefreshButton" Click="OnRefreshClicked" ToolTipService.ToolTip="Refresh Notebook Data">
+                    <Button x:Name="RefreshButton" Click="OnRefreshClicked" ToolTipService.ToolTip="Refresh Study Data">
                         <FontIcon Glyph="&#xE72C;" FontSize="13"/>
                     </Button>
                 </StackPanel>
             </Grid>
         </Border>
 
-        <!-- ═════════ Row 1: Teaching Controls & Grounding Filters ═════════ -->
+        <!-- ═════════ Row 1: Unified Study Division Section Selector ═════════ -->
         <Border Grid.Row="1"
                 Background="{ThemeResource LayerFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="0,0,0,1"
-                Padding="16,6,16,6">
-            <Grid ColumnSpacing="16">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="*"/>
-                </Grid.ColumnDefinitions>
-
-                <!-- Level Selector -->
-                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                    <TextBlock Text="Level:" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" FontWeight="SemiBold"/>
-                    <ComboBox x:Name="LevelComboBox" SelectionChanged="OnLevelSelectionChanged" MinWidth="120" Height="30">
-                        <ComboBoxItem Content="Class 9-12"/>
-                        <ComboBoxItem Content="College"/>
-                        <ComboBoxItem Content="University" IsSelected="True"/>
-                        <ComboBoxItem Content="Research"/>
-                    </ComboBox>
-                </StackPanel>
-
-                <!-- Teaching Mode Selector -->
-                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                    <TextBlock Text="Mode:" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" FontWeight="SemiBold"/>
-                    <ComboBox x:Name="TeachingModeComboBox" SelectionChanged="OnTeachingModeSelectionChanged" MinWidth="130" Height="30">
-                        <ComboBoxItem Content="Standard" IsSelected="True"/>
-                        <ComboBoxItem Content="Beginner"/>
-                        <ComboBoxItem Content="Detailed"/>
-                        <ComboBoxItem Content="Socratic"/>
-                        <ComboBoxItem Content="Practical"/>
-                        <ComboBoxItem Content="Bilingual (ML)"/>
-                    </ComboBox>
-                </StackPanel>
-
-                <!-- Language Selector -->
-                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                    <TextBlock Text="Language:" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" FontWeight="SemiBold"/>
-                    <ComboBox x:Name="LanguageComboBox" SelectionChanged="OnLanguageSelectionChanged" MinWidth="120" Height="30">
-                        <ComboBoxItem Content="English" IsSelected="True"/>
-                        <ComboBoxItem Content="Malayalam (മലയാളം)"/>
-                    </ComboBox>
-                </StackPanel>
-
-                <!-- Strict Grounding Toggle -->
-                <CheckBox x:Name="StrictGroundingCheckBox" Grid.Column="3" Content="Strict Grounding Only (Refuse ungrounded)" IsChecked="False" VerticalAlignment="Center" FontSize="12"/>
-
-                <!-- Active Topic / Status -->
-                <TextBlock x:Name="ActiveTopicIndicator" Grid.Column="4" Text="Ready for research queries." Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis"/>
-            </Grid>
+                Padding="12,2,12,2">
+            <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                <SelectorBar x:Name="StudySectionBar" SelectionChanged="OnStudySectionChanged">
+                    <SelectorBarItem x:Name="SectionHomeItem" Text="Home" Tag="home"/>
+                    <SelectorBarItem x:Name="SectionWorkspaceItem" Text="Notebook &amp; AI Tutor" Tag="workspace" IsSelected="True"/>
+                    <SelectorBarItem x:Name="SectionSourcesItem" Text="Sources" Tag="sources"/>
+                    <SelectorBarItem x:Name="SectionMaterialsItem" Text="Study Materials" Tag="materials"/>
+                    <SelectorBarItem x:Name="SectionFlashcardsItem" Text="Flashcards" Tag="flashcards"/>
+                    <SelectorBarItem x:Name="SectionQuizzesItem" Text="Quizzes" Tag="quizzes"/>
+                    <SelectorBarItem x:Name="SectionMindMapsItem" Text="Mind Maps" Tag="mindmaps"/>
+                    <SelectorBarItem x:Name="SectionAudioItem" Text="Audio Studio" Tag="audio"/>
+                    <SelectorBarItem x:Name="SectionGuidedItem" Text="Guided Learning" Tag="guided"/>
+                    <SelectorBarItem x:Name="SectionProgressItem" Text="Progress &amp; Settings" Tag="progress"/>
+                </SelectorBar>
+            </ScrollViewer>
         </Border>
 
-        <!-- ═════════ Row 2: Progress & Error InfoBar ═════════ -->
+        <!-- ═════════ Row 2: Progress & Status InfoBar ═════════ -->
         <StackPanel Grid.Row="2">
             <ProgressBar x:Name="LoadingProgressBar" IsIndeterminate="True" Visibility="Collapsed"/>
             <InfoBar x:Name="StatusInfoBar" IsOpen="False" Severity="Informational" IsClosable="True" Margin="16,8,16,0"/>
         </StackPanel>
 
-        <!-- ═════════ Row 3: Polished 3-Panel NotebookLM Workspace ═════════ -->
-        <Grid Grid.Row="3" Margin="16,10,16,10" ColumnSpacing="12">
-            <Grid.ColumnDefinitions>
-                <!-- LEFT PANEL: Sources & Controls -->
-                <ColumnDefinition Width="310" MinWidth="250" MaxWidth="440"/>
-                <!-- CENTER PANEL: Chat, Citations & Notes -->
-                <ColumnDefinition Width="*" MinWidth="420"/>
-                <!-- RIGHT PANEL: Studio Tools & Learning Hub -->
-                <ColumnDefinition Width="360" MinWidth="300" MaxWidth="500"/>
-            </Grid.ColumnDefinitions>
+        <!-- ═════════ Row 3: Section Content Stack ═════════ -->
+        <Grid Grid.Row="3">
 
-            <!-- ══════════════════════════════════════════════════════════════ -->
-            <!-- LEFT PANEL: Sources & Source Organization                     -->
-            <!-- ══════════════════════════════════════════════════════════════ -->
-            <Border Grid.Column="0"
-                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                    BorderThickness="1"
-                    CornerRadius="8"
-                    Padding="12">
-                <Grid RowSpacing="10">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="*"/>
-                        <RowDefinition Height="Auto"/>
-                    </Grid.RowDefinitions>
-
-                    <!-- Header & Source Controls -->
-                    <StackPanel Grid.Row="0" Spacing="8">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Text="Notebook Sources" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center"/>
-                            <Button Grid.Column="1" Click="OnAddSourceClicked" Padding="6,3,6,3">
-                                <StackPanel Orientation="Horizontal" Spacing="4">
-                                    <FontIcon Glyph="&#xE710;" FontSize="11"/>
-                                    <TextBlock Text="Add" FontSize="12"/>
-                                </StackPanel>
-                            </Button>
-                        </Grid>
-
-                        <!-- Select All / Active Filter Controls -->
-                        <Grid Margin="0,2,0,0">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <CheckBox x:Name="SelectAllSourcesCheckBox" Content="Select All Sources" IsChecked="True" Click="OnSelectAllSourcesClicked" FontSize="12"/>
-                            <TextBlock x:Name="SourceCountText" Grid.Column="1" Text="0 sources" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
-                        </Grid>
-                    </StackPanel>
-
-                    <!-- Sources Scrollable List -->
-                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-                        <StackPanel Spacing="6">
-                            <!-- Empty State when no sources -->
-                            <Border x:Name="NoSourcesCard" Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="6" Padding="14" Margin="0,8,0,0" Visibility="Visible">
-                                <StackPanel HorizontalAlignment="Center" Spacing="6">
-                                    <FontIcon Glyph="&#xE8B7;" FontSize="28" Foreground="{ThemeResource TextFillColorTertiaryBrush}" HorizontalAlignment="Center"/>
-                                    <TextBlock Text="No Sources Added" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" HorizontalAlignment="Center"/>
-                                    <TextBlock Text="Add PDFs, DOCX, Web URLs, YouTube videos, or pasted text to ground this notebook." Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextAlignment="Center" TextWrapping="Wrap"/>
-                                </StackPanel>
-                            </Border>
-
-                            <StackPanel x:Name="NotebookSourcesPanel" Spacing="6"/>
-                        </StackPanel>
-                    </ScrollViewer>
-
-                    <!-- Notebook Notes Summary Footer -->
-                    <Border Grid.Row="2" Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="6" Padding="8">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Spacing="2">
-                                <TextBlock Text="Persistent Notes" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold"/>
-                                <TextBlock x:Name="NotesCountText" Text="0 notes saved" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                            </StackPanel>
-                            <Button Grid.Column="1" Click="OnCreateNoteClicked" Padding="6,3,6,3" VerticalAlignment="Center">
-                                <StackPanel Orientation="Horizontal" Spacing="4">
-                                    <FontIcon Glyph="&#xE70B;" FontSize="11"/>
-                                    <TextBlock Text="Note" FontSize="11"/>
-                                </StackPanel>
-                            </Button>
-                        </Grid>
-                    </Border>
-                </Grid>
-            </Border>
-
-            <!-- ══════════════════════════════════════════════════════════════ -->
-            <!-- CENTER PANEL: AI Conversation, Citations & Notes               -->
-            <!-- ══════════════════════════════════════════════════════════════ -->
-            <Border Grid.Column="1"
-                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                    BorderThickness="1"
-                    CornerRadius="8"
-                    Padding="14">
-                <Grid RowSpacing="10">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="*"/>
-                        <RowDefinition Height="Auto"/>
-                    </Grid.RowDefinitions>
-
-                    <!-- Center Header with View Switcher (Chat vs Notes) -->
-                    <Grid Grid.Row="0">
+            <!-- ────────────────────────────────────────────────────────── -->
+            <!-- SECTION 1: STUDY HOME DASHBOARD                            -->
+            <!-- ────────────────────────────────────────────────────────── -->
+            <ScrollViewer x:Name="HomeSectionPanel" Visibility="Collapsed" Padding="16">
+                <StackPanel Spacing="16" MaxWidth="1220">
+                    <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-
-                        <StackPanel Grid.Column="0" Spacing="2">
-                            <TextBlock x:Name="ActiveNotebookTitleText" Text="Research &amp; Conversation" Style="{StaticResource SubtitleTextBlockStyle}"/>
-                            <TextBlock x:Name="ActiveNotebookScopeText" Text="Answers are strictly grounded in active selected sources." Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="Study Home" Style="{StaticResource TitleTextBlockStyle}"/>
+                            <TextBlock Text="Your notebooks, recent sources, generated materials, and learning momentum." Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                         </StackPanel>
-
-                        <SelectorBar x:Name="CenterViewSelectorBar" Grid.Column="1" SelectionChanged="OnCenterViewSelectionChanged" VerticalAlignment="Center">
-                            <SelectorBarItem x:Name="CenterViewChatItem" Text="Chat &amp; Citations" Tag="chat"/>
-                            <SelectorBarItem x:Name="CenterViewNotesItem" Text="Notes" Tag="notes"/>
-                        </SelectorBar>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <TextBox x:Name="HomeNotebookSearchBox" PlaceholderText="Search notebooks &amp; sources..." Width="240" TextChanged="OnHomeSearchChanged"/>
+                            <Button Click="OnNewNotebookClicked" Style="{StaticResource AccentButtonStyle}" Content="+ Quick Notebook"/>
+                        </StackPanel>
                     </Grid>
 
-                    <!-- View 1: Chat Messages & Empty State -->
-                    <Grid x:Name="ChatViewContainer" Grid.Row="1">
-                        <!-- Empty State View -->
-                        <Border x:Name="EmptyStateCard"
-                                Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                                CornerRadius="8"
-                                Padding="28"
-                                VerticalAlignment="Center"
-                                HorizontalAlignment="Center"
-                                MaxWidth="520"
-                                Visibility="Visible">
-                            <StackPanel HorizontalAlignment="Center" Spacing="12">
-                                <FontIcon Glyph="&#xE82D;" FontSize="40" Foreground="{ThemeResource AccentFillColorDefaultBrush}" HorizontalAlignment="Center"/>
-                                <TextBlock Text="Grounded AI Research Chat" Style="{StaticResource SubtitleTextBlockStyle}" HorizontalAlignment="Center" TextAlignment="Center"/>
-                                <TextBlock Text="Ask questions about your uploaded documents. Every fact is verified with clickable citation badges linking to verbatim passages."
-                                           Style="{StaticResource BodyTextBlockStyle}"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                           TextAlignment="Center"
-                                           TextWrapping="Wrap"/>
-                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8" Margin="0,6,0,0">
-                                    <Button Content="Summarize Key Points" Click="OnQuickPromptClicked" Tag="Summarize the core concepts and key takeaways from the sources."/>
-                                    <Button Content="Explain in Malayalam" Click="OnQuickPromptClicked" Tag="Explain the main ideas in natural Malayalam keeping technical terms in English."/>
-                                </StackPanel>
+                    <!-- Shortcuts Row -->
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Button Grid.Column="0" HorizontalAlignment="Stretch" Padding="12" Click="OnShortcutWorkspaceClicked">
+                            <StackPanel Spacing="4">
+                                <FontIcon Glyph="&#xE82D;" FontSize="18" Foreground="{ThemeResource AccentFillColorDefaultBrush}"/>
+                                <TextBlock Text="AI Tutor Workspace" FontWeight="SemiBold"/>
+                                <TextBlock Text="Grounded notebook chat" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Grid.Column="1" HorizontalAlignment="Stretch" Padding="12" Click="OnShortcutFlashcardsClicked">
+                            <StackPanel Spacing="4">
+                                <FontIcon Glyph="&#xE8F1;" FontSize="18" Foreground="{ThemeResource AccentFillColorDefaultBrush}"/>
+                                <TextBlock Text="Review Flashcards" FontWeight="SemiBold"/>
+                                <TextBlock Text="SM-2 spaced repetition" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Grid.Column="2" HorizontalAlignment="Stretch" Padding="12" Click="OnShortcutQuizzesClicked">
+                            <StackPanel Spacing="4">
+                                <FontIcon Glyph="&#xE73E;" FontSize="18" Foreground="{ThemeResource AccentFillColorDefaultBrush}"/>
+                                <TextBlock Text="Practice Quizzes" FontWeight="SemiBold"/>
+                                <TextBlock Text="MCQ, True/False &amp; Essay" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Grid.Column="3" HorizontalAlignment="Stretch" Padding="12" Click="OnShortcutGuidedClicked">
+                            <StackPanel Spacing="4">
+                                <FontIcon Glyph="&#xE8BD;" FontSize="18" Foreground="{ThemeResource AccentFillColorDefaultBrush}"/>
+                                <TextBlock Text="Guided Coaching" FontWeight="SemiBold"/>
+                                <TextBlock Text="Adaptive mastery tutor" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+
+                    <Grid ColumnSpacing="14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+
+                        <Border Grid.Column="0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="14">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="My Notebooks" Style="{StaticResource BodyStrongTextBlockStyle}"/>
+                                <StackPanel x:Name="HomeNotebooksListPanel" Spacing="6"/>
                             </StackPanel>
                         </Border>
 
-                        <!-- Messages ScrollViewer -->
-                        <ScrollViewer x:Name="MessagesScrollViewer" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
-                            <StackPanel x:Name="MessagesPanel" Spacing="10" Margin="0,0,8,0"/>
-                        </ScrollViewer>
+                        <Border Grid.Column="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="14">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="Recent Sources &amp; Study Activity" Style="{StaticResource BodyStrongTextBlockStyle}"/>
+                                <StackPanel x:Name="HomeRecentActivityPanel" Spacing="6"/>
+                            </StackPanel>
+                        </Border>
                     </Grid>
+                </StackPanel>
+            </ScrollViewer>
 
-                    <!-- View 2: Notes List Container -->
-                    <ScrollViewer x:Name="NotesViewContainer" Grid.Row="1" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
-                        <StackPanel x:Name="NotebookNotesListPanel" Spacing="8" Margin="0,0,8,0"/>
-                    </ScrollViewer>
+            <!-- ────────────────────────────────────────────────────────── -->
+            <!-- SECTION 2: NOTEBOOK 3-PANEL WORKSPACE (NotebookLM Core)   -->
+            <!-- ────────────────────────────────────────────────────────── -->
+            <Grid x:Name="WorkspaceSectionPanel" Visibility="Visible">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
 
-                    <!-- Input Box with Slash Autocomplete -->
-                    <Grid Grid.Row="2" RowSpacing="6">
+                <!-- Teaching & Grounding Controls Strip -->
+                <Border Grid.Row="0"
+                        Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="0,0,0,1"
+                        Padding="16,6,16,6">
+                    <Grid ColumnSpacing="14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <TextBlock Text="Level:" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                            <ComboBox x:Name="LevelComboBox" SelectionChanged="OnLevelSelectionChanged" MinWidth="115" Height="30">
+                                <ComboBoxItem Content="Class 9-12"/>
+                                <ComboBoxItem Content="College"/>
+                                <ComboBoxItem Content="University" IsSelected="True"/>
+                                <ComboBoxItem Content="Research"/>
+                            </ComboBox>
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <TextBlock Text="Mode:" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                            <ComboBox x:Name="TeachingModeComboBox" SelectionChanged="OnTeachingModeSelectionChanged" MinWidth="125" Height="30">
+                                <ComboBoxItem Content="Standard" IsSelected="True"/>
+                                <ComboBoxItem Content="Beginner"/>
+                                <ComboBoxItem Content="Detailed"/>
+                                <ComboBoxItem Content="StepByStep"/>
+                                <ComboBoxItem Content="Socratic"/>
+                                <ComboBoxItem Content="Practical"/>
+                                <ComboBoxItem Content="Revision"/>
+                            </ComboBox>
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <TextBlock Text="Language:" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                            <ComboBox x:Name="LanguageComboBox" SelectionChanged="OnLanguageSelectionChanged" MinWidth="135" Height="30">
+                                <ComboBoxItem Content="English" IsSelected="True"/>
+                                <ComboBoxItem Content="Malayalam (മലയാളം)"/>
+                            </ComboBox>
+                        </StackPanel>
+
+                        <CheckBox x:Name="StrictGroundingCheckBox" Grid.Column="3" Content="Strict Grounding Only" IsChecked="True" VerticalAlignment="Center" FontSize="12"/>
+
+                        <TextBlock x:Name="ActiveTopicIndicator" Grid.Column="4" Text="Ready for source-grounded research." Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis"/>
+                    </Grid>
+                </Border>
+
+                <!-- 3-Panel Layout -->
+                <Grid Grid.Row="1" Margin="16,10,16,10" ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="300" MinWidth="240" MaxWidth="420"/>
+                        <ColumnDefinition Width="*" MinWidth="400"/>
+                        <ColumnDefinition Width="340" MinWidth="290" MaxWidth="460"/>
+                    </Grid.ColumnDefinitions>
+
+                    <!-- LEFT PANEL: Active Notebook Sources & Notes -->
+                    <Border Grid.Column="0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="12">
+                        <Grid RowSpacing="8">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+
+                            <StackPanel Grid.Row="0" Spacing="6">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Notebook Sources" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Click="OnAddSourceClicked" Padding="6,3,6,3">
+                                        <StackPanel Orientation="Horizontal" Spacing="4">
+                                            <FontIcon Glyph="&#xE710;" FontSize="11"/>
+                                            <TextBlock Text="Add" FontSize="12"/>
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <CheckBox x:Name="SelectAllSourcesCheckBox" Content="Select All" IsChecked="True" Click="OnSelectAllSourcesClicked" FontSize="12"/>
+                                    <TextBlock x:Name="SourceCountText" Grid.Column="1" Text="0 sources" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
+                                </Grid>
+                            </StackPanel>
+
+                            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                                <StackPanel Spacing="6">
+                                    <Border x:Name="NoSourcesCard" Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="6" Padding="14" Visibility="Visible">
+                                        <StackPanel HorizontalAlignment="Center" Spacing="6">
+                                            <FontIcon Glyph="&#xE8B7;" FontSize="26" Foreground="{ThemeResource TextFillColorTertiaryBrush}" HorizontalAlignment="Center"/>
+                                            <TextBlock Text="No Sources Yet" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                                            <TextBlock Text="Add PDFs, DOCX, PPTX, CSV, Images, Web URLs, YouTube videos, Audio, or text." Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextAlignment="Center" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <StackPanel x:Name="NotebookSourcesPanel" Spacing="6"/>
+                                </StackPanel>
+                            </ScrollViewer>
+
+                            <Border Grid.Row="2" Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="6" Padding="8">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="Notebook Notes" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold"/>
+                                        <TextBlock x:Name="NotesCountText" Text="0 notes saved" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Click="OnCreateNoteClicked" Padding="6,3,6,3" VerticalAlignment="Center">
+                                        <StackPanel Orientation="Horizontal" Spacing="4">
+                                            <FontIcon Glyph="&#xE70B;" FontSize="11"/>
+                                            <TextBlock Text="Note" FontSize="11"/>
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+                            </Border>
+                        </Grid>
+                    </Border>
+
+                    <!-- CENTER PANEL: Streaming Grounded AI Tutor & Notes -->
+                    <Border Grid.Column="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="14">
+                        <Grid RowSpacing="10">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+
+                            <Grid Grid.Row="0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Spacing="2">
+                                    <TextBlock x:Name="ActiveNotebookTitleText" Text="Research &amp; Conversation" Style="{StaticResource SubtitleTextBlockStyle}"/>
+                                    <TextBlock x:Name="ActiveNotebookScopeText" Text="Answers cite verified passages in active sources." Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <SelectorBar x:Name="CenterViewSelectorBar" SelectionChanged="OnCenterViewSelectionChanged">
+                                        <SelectorBarItem x:Name="CenterViewChatItem" Text="Chat &amp; Citations" Tag="chat" IsSelected="True"/>
+                                        <SelectorBarItem x:Name="CenterViewNotesItem" Text="Notes" Tag="notes"/>
+                                    </SelectorBar>
+                                    <Button Click="OnClearChatClicked" ToolTipService.ToolTip="Clear conversation history">
+                                        <FontIcon Glyph="&#xE74D;" FontSize="12"/>
+                                    </Button>
+                                </StackPanel>
+                            </Grid>
+
+                            <Grid x:Name="ChatViewContainer" Grid.Row="1">
+                                <Border x:Name="EmptyStateCard" Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="8" Padding="24" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="520" Visibility="Visible">
+                                    <StackPanel HorizontalAlignment="Center" Spacing="12">
+                                        <FontIcon Glyph="&#xE82D;" FontSize="36" Foreground="{ThemeResource AccentFillColorDefaultBrush}" HorizontalAlignment="Center"/>
+                                        <TextBlock Text="Source-Grounded AI Tutor" Style="{StaticResource SubtitleTextBlockStyle}" HorizontalAlignment="Center"/>
+                                        <TextBlock Text="Ask questions about your active notebook sources. Verified facts carry clickable citation chips linked to verbatim passages." Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextAlignment="Center" TextWrapping="Wrap"/>
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8">
+                                            <Button Content="Summarize Sources" Click="OnQuickPromptClicked" Tag="Summarize the key concepts and evidence across the active sources."/>
+                                            <Button Content="Explain in Malayalam" Click="OnQuickPromptClicked" Tag="Explain the core concepts in clear Malayalam keeping technical terms in English."/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+
+                                <ScrollViewer x:Name="MessagesScrollViewer" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                                    <StackPanel x:Name="MessagesPanel" Spacing="10" Margin="0,0,8,0"/>
+                                </ScrollViewer>
+                            </Grid>
+
+                            <ScrollViewer x:Name="NotesViewContainer" Grid.Row="1" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                                <StackPanel x:Name="NotebookNotesListPanel" Spacing="8" Margin="0,0,8,0"/>
+                            </ScrollViewer>
+
+                            <Grid Grid.Row="2" RowSpacing="6">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+
+                                <Border x:Name="AutocompleteBorder" Grid.Row="0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="8" MaxHeight="160" Visibility="Collapsed">
+                                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                        <StackPanel x:Name="AutocompleteSuggestionsPanel" Spacing="4"/>
+                                    </ScrollViewer>
+                                </Border>
+
+                                <Grid Grid.Row="1" ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="PromptTextBox" Grid.Column="0" PlaceholderText="Ask a source-grounded question or type '/' for commands..." TextChanged="OnPromptTextChanged" KeyDown="OnPromptKeyDown" VerticalAlignment="Center"/>
+                                    <Button x:Name="SendButton" Grid.Column="1" Click="OnSendClicked" Style="{StaticResource AccentButtonStyle}">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <FontIcon Glyph="&#xE724;" FontSize="13"/>
+                                            <TextBlock Text="Ask"/>
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+                            </Grid>
+                        </Grid>
+                    </Border>
+
+                    <!-- RIGHT PANEL: Studio Quick Tools, Learning Hub & Saved Artifacts -->
+                    <Border Grid.Column="2" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="12">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <StackPanel Spacing="12">
+                                <TextBlock Text="Notebook Studio" Style="{StaticResource BodyStrongTextBlockStyle}"/>
+
+                                <Grid ColumnSpacing="8" RowSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+
+                                    <Button Grid.Row="0" Grid.Column="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="9" Click="OnGenerateAudioOverviewClicked">
+                                        <StackPanel Spacing="2">
+                                            <FontIcon Glyph="&#xE8D6;" FontSize="15" Foreground="{ThemeResource AccentFillColorDefaultBrush}"/>
+                                            <TextBlock Text="Audio Overview" FontWeight="SemiBold" FontSize="12"/>
+                                            <TextBlock Text="TTS Podcast WAV" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Grid.Row="0" Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="9" Click="OnGenerateVideoOverviewClicked">
+                                        <StackPanel Spacing="2">
+                                            <FontIcon Glyph="&#xE714;" FontSize="15" Foreground="{ThemeResource AccentFillColorDefaultBrush}"/>
+                                            <TextBlock Text="Video Slides" FontWeight="SemiBold" FontSize="12"/>
+                                            <TextBlock Text="Narrated Deck" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Grid.Row="1" Grid.Column="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="9" Click="OnGenerateMindMapClicked">
+                                        <StackPanel Spacing="2">
+                                            <FontIcon Glyph="&#xEA80;" FontSize="15" Foreground="{ThemeResource AccentFillColorDefaultBrush}"/>
+                                            <TextBlock Text="Mind Map" FontWeight="SemiBold" FontSize="12"/>
+                                            <TextBlock Text="Interactive Tree" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="9" Click="OnGenerateStudyGuideClicked">
+                                        <StackPanel Spacing="2">
+                                            <FontIcon Glyph="&#xE82D;" FontSize="15" Foreground="{ThemeResource AccentFillColorDefaultBrush}"/>
+                                            <TextBlock Text="Study Guide" FontWeight="SemiBold" FontSize="12"/>
+                                            <TextBlock Text="Grounded Summary" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Grid.Row="2" Grid.Column="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="9" Click="OnGenerateFlashcardsClicked">
+                                        <StackPanel Spacing="2">
+                                            <FontIcon Glyph="&#xE8F1;" FontSize="15" Foreground="{ThemeResource AccentFillColorDefaultBrush}"/>
+                                            <TextBlock Text="Flashcards" FontWeight="SemiBold" FontSize="12"/>
+                                            <TextBlock Text="SM-2 Review" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Grid.Row="2" Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="9" Click="OnGenerateQuizClicked">
+                                        <StackPanel Spacing="2">
+                                            <FontIcon Glyph="&#xE73E;" FontSize="15" Foreground="{ThemeResource AccentFillColorDefaultBrush}"/>
+                                            <TextBlock Text="Practice Quiz" FontWeight="SemiBold" FontSize="12"/>
+                                            <TextBlock Text="Scored &amp; Retry" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="2" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="9" Click="OnGenerateFaqClicked">
+                                        <StackPanel Spacing="2">
+                                            <FontIcon Glyph="&#xE897;" FontSize="15" Foreground="{ThemeResource AccentFillColorDefaultBrush}"/>
+                                            <TextBlock Text="FAQ Document" FontWeight="SemiBold" FontSize="12"/>
+                                            <TextBlock Text="Source-Grounded Q&amp;As" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+
+                                <Border x:Name="StudioActiveOutputCard" Background="{ThemeResource SubtleFillColorSecondaryBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="10" Visibility="Collapsed">
+                                    <StackPanel x:Name="StudioActiveOutputPanel" Spacing="8"/>
+                                </Border>
+
+                                <!-- SPARK NCERT & Malayalam Compact Card -->
+                                <Border Background="{ThemeResource LayerFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="10">
+                                    <StackPanel Spacing="8">
+                                        <TextBlock Text="NCERT &amp; Bilingual Prep" Style="{StaticResource BodyStrongTextBlockStyle}" FontSize="12"/>
+                                        <Grid ColumnSpacing="6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <ComboBox x:Name="NcertGradeComboBox" Grid.Column="0" HorizontalAlignment="Stretch" SelectionChanged="OnNcertSelectionChanged">
+                                                <ComboBoxItem Content="Class 9"/>
+                                                <ComboBoxItem Content="Class 10" IsSelected="True"/>
+                                                <ComboBoxItem Content="Class 11"/>
+                                                <ComboBoxItem Content="Class 12"/>
+                                            </ComboBox>
+                                            <ComboBox x:Name="NcertSubjectComboBox" Grid.Column="1" HorizontalAlignment="Stretch" SelectionChanged="OnNcertSelectionChanged">
+                                                <ComboBoxItem Content="Physics" IsSelected="True"/>
+                                                <ComboBoxItem Content="Chemistry"/>
+                                                <ComboBoxItem Content="Mathematics"/>
+                                                <ComboBoxItem Content="Biology"/>
+                                                <ComboBoxItem Content="Computer Science"/>
+                                            </ComboBox>
+                                        </Grid>
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <Button x:Name="GenerateBoardQuestionsButton" Click="OnGenerateBoardQuestionsClicked" Style="{StaticResource AccentButtonStyle}" Content="Board Qs"/>
+                                            <Button x:Name="MalayalamExplainButton" Click="OnMalayalamExplainClicked" Content="മലയാളം"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="Saved Artifacts" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                    <StackPanel x:Name="SavedArtifactsListPanel" Spacing="6"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Border>
+                </Grid>
+            </Grid>
+
+            <!-- ────────────────────────────────────────────────────────── -->
+            <!-- SECTION 3: SOURCES MANAGER & PREVIEWER                     -->
+            <!-- ────────────────────────────────────────────────────────── -->
+            <Grid x:Name="SourcesSectionPanel" Visibility="Collapsed" Margin="16" ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="420"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Border Grid.Column="0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="14">
+                    <Grid RowSpacing="10">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Source Library" Style="{StaticResource SubtitleTextBlockStyle}"/>
+                            <Button Grid.Column="1" Click="OnAddSourceClicked" Style="{StaticResource AccentButtonStyle}" Content="+ Add Source"/>
+                        </Grid>
+                        <TextBox x:Name="SourcesSearchBox" Grid.Row="1" PlaceholderText="Search sources by title or content..." TextChanged="OnSourcesSearchChanged"/>
+                        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="SourcesManagerListPanel" Spacing="8"/>
+                        </ScrollViewer>
+                    </Grid>
+                </Border>
+                <Border Grid.Column="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="16">
+                    <Grid RowSpacing="10">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <StackPanel Spacing="2">
+                            <TextBlock x:Name="SourcePreviewTitleText" Text="Select a Source to Preview" Style="{StaticResource SubtitleTextBlockStyle}"/>
+                            <TextBlock x:Name="SourcePreviewMetaText" Text="Status, format, page count, and checksum provenance appear here." Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        </StackPanel>
+                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                            <TextBox x:Name="SourcePreviewContentBox" AcceptsReturn="True" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0" Background="Transparent" FontSize="13"/>
+                        </ScrollViewer>
+                    </Grid>
+                </Border>
+            </Grid>
 
-                        <!-- Autocomplete Suggestions Panel -->
-                        <Border x:Name="AutocompleteBorder" Grid.Row="0"
-                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                BorderThickness="1"
-                                CornerRadius="8"
-                                Padding="8"
-                                MaxHeight="180"
-                                Visibility="Collapsed">
-                            <ScrollViewer VerticalScrollBarVisibility="Auto">
-                                <StackPanel x:Name="AutocompleteSuggestionsPanel" Spacing="4"/>
-                            </ScrollViewer>
+            <!-- ────────────────────────────────────────────────────────── -->
+            <!-- SECTION 4: AI STUDY MATERIALS (12 Specialized Generators)  -->
+            <!-- ────────────────────────────────────────────────────────── -->
+            <Grid x:Name="MaterialsSectionPanel" Visibility="Collapsed" Margin="16" ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="340"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Border Grid.Column="0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="14">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="Study Material Studio" Style="{StaticResource SubtitleTextBlockStyle}"/>
+                            <ComboBox x:Name="MaterialKindComboBox" Header="Material Type" HorizontalAlignment="Stretch">
+                                <ComboBoxItem Content="Study Guide" Tag="StudyGuide" IsSelected="True"/>
+                                <ComboBoxItem Content="Chapter Summary" Tag="ChapterSummary"/>
+                                <ComboBoxItem Content="Key Concepts" Tag="KeyConcepts"/>
+                                <ComboBoxItem Content="Important Definitions" Tag="ImportantDefinitions"/>
+                                <ComboBoxItem Content="Important Questions" Tag="ImportantQuestions"/>
+                                <ComboBoxItem Content="Short-Answer Questions" Tag="ShortAnswerQuestions"/>
+                                <ComboBoxItem Content="Long-Answer Questions" Tag="LongAnswerQuestions"/>
+                                <ComboBoxItem Content="Essay Questions" Tag="EssayQuestions"/>
+                                <ComboBoxItem Content="Revision Sheet" Tag="RevisionSheet"/>
+                                <ComboBoxItem Content="Concept Explanation" Tag="ConceptExplanation"/>
+                                <ComboBoxItem Content="Glossary" Tag="Glossary"/>
+                                <ComboBoxItem Content="Learning Objectives" Tag="LearningObjectives"/>
+                            </ComboBox>
+                            <TextBox x:Name="MaterialTopicFocusTextBox" Header="Topic Focus (Optional)" PlaceholderText="Specific chapter or concept..."/>
+                            <Button Click="OnGenerateMaterialClicked" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch" Content="Generate from Active Sources"/>
+                            <TextBlock Text="Saved Materials" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" Margin="0,8,0,0"/>
+                            <StackPanel x:Name="MaterialsSavedListPanel" Spacing="6"/>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Border>
+                <Border Grid.Column="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="16">
+                    <Grid RowSpacing="10">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock x:Name="MaterialEditorTitleText" Text="No Study Material Selected" Style="{StaticResource SubtitleTextBlockStyle}"/>
+                                <TextBlock x:Name="MaterialEditorStatusText" Text="Generate or pick a saved material to edit or export." Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <Button Click="OnSaveEditedMaterialClicked" Content="Save Edits"/>
+                                <Button Click="OnExportMaterialClicked" Style="{StaticResource AccentButtonStyle}" Content="Export .md"/>
+                            </StackPanel>
+                        </Grid>
+                        <TextBox x:Name="MaterialEditorTextBox" Grid.Row="1" AcceptsReturn="True" TextWrapping="Wrap" ScrollViewer.VerticalScrollBarVisibility="Auto"/>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <!-- ────────────────────────────────────────────────────────── -->
+            <!-- SECTION 5: FLASHCARDS (AI + Manual + SM-2 Runner)         -->
+            <!-- ────────────────────────────────────────────────────────── -->
+            <Grid x:Name="FlashcardsSectionPanel" Visibility="Collapsed" Margin="16" ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="320"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Border Grid.Column="0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="14">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="Flashcard Decks" Style="{StaticResource SubtitleTextBlockStyle}"/>
+                            <ComboBox x:Name="FlashcardDifficultyComboBox" Header="Difficulty" HorizontalAlignment="Stretch">
+                                <ComboBoxItem Content="Easy" Tag="Easy"/>
+                                <ComboBoxItem Content="Medium" Tag="Medium" IsSelected="True"/>
+                                <ComboBoxItem Content="Hard" Tag="Hard"/>
+                            </ComboBox>
+                            <Button Click="OnGenerateDedicatedFlashcardsClicked" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch" Content="Generate AI Deck"/>
+                            <Button Click="OnOpenManualFlashcardDialogClicked" HorizontalAlignment="Stretch" Content="+ Add Manual Card"/>
+                            <TextBlock Text="Saved Decks" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" Margin="0,6,0,0"/>
+                            <StackPanel x:Name="FlashcardDecksListPanel" Spacing="6"/>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Border>
+                <Border Grid.Column="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="24">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="DedicatedFlashcardStagePanel" Spacing="14" MaxWidth="680" HorizontalAlignment="Center"/>
+                    </ScrollViewer>
+                </Border>
+            </Grid>
+
+            <!-- ────────────────────────────────────────────────────────── -->
+            <!-- SECTION 6: QUIZZES (MCQ, TF, FillBlank, Short, Timer)      -->
+            <!-- ────────────────────────────────────────────────────────── -->
+            <Grid x:Name="QuizzesSectionPanel" Visibility="Collapsed" Margin="16" ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="320"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Border Grid.Column="0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="14">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="Quiz Builder" Style="{StaticResource SubtitleTextBlockStyle}"/>
+                            <ComboBox x:Name="QuizTypeComboBox" Header="Question Type" HorizontalAlignment="Stretch">
+                                <ComboBoxItem Content="Multiple Choice" Tag="MultipleChoice" IsSelected="True"/>
+                                <ComboBoxItem Content="True / False" Tag="TrueFalse"/>
+                                <ComboBoxItem Content="Fill in the Blank" Tag="FillInTheBlank"/>
+                                <ComboBoxItem Content="Short Answer" Tag="ShortAnswer"/>
+                            </ComboBox>
+                            <ComboBox x:Name="QuizDifficultyComboBox" Header="Difficulty" HorizontalAlignment="Stretch">
+                                <ComboBoxItem Content="Easy" Tag="Easy"/>
+                                <ComboBoxItem Content="Medium" Tag="Medium" IsSelected="True"/>
+                                <ComboBoxItem Content="Hard" Tag="Hard"/>
+                            </ComboBox>
+                            <TextBox x:Name="QuizTopicTextBox" Header="Topic Focus (Optional)" PlaceholderText="Leave blank for whole notebook..."/>
+                            <CheckBox x:Name="QuizTimedCheckBox" Content="Timed Mode (5 min)"/>
+                            <Button Click="OnGenerateConfiguredQuizClicked" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch" Content="Generate Grounded Quiz"/>
+                            <TextBlock x:Name="QuizTimerText" Text="Untimed Session" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
+                            <StackPanel x:Name="QuizHistoryListPanel" Spacing="6"/>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Border>
+                <Border Grid.Column="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="24">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="DedicatedQuizStagePanel" Spacing="12" MaxWidth="740"/>
+                    </ScrollViewer>
+                </Border>
+            </Grid>
+
+            <!-- ────────────────────────────────────────────────────────── -->
+            <!-- SECTION 7: INTERACTIVE MIND MAPS                           -->
+            <!-- ────────────────────────────────────────────────────────── -->
+            <Grid x:Name="MindMapsSectionPanel" Visibility="Collapsed" Margin="16" ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="380"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Border Grid.Column="0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="14">
+                    <Grid RowSpacing="10">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="Concept Mind Maps" Style="{StaticResource SubtitleTextBlockStyle}"/>
+                            <TextBox x:Name="MindMapFocalTopicBox" PlaceholderText="Focal concept (optional)..."/>
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Button Click="OnGenerateDedicatedMindMapClicked" Style="{StaticResource AccentButtonStyle}" Content="Generate Map"/>
+                                <Button Click="OnExportMindMapClicked" Content="Export Mermaid"/>
+                            </StackPanel>
+                        </StackPanel>
+                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="MindMapNodesTreePanel" Spacing="6"/>
+                        </ScrollViewer>
+                    </Grid>
+                </Border>
+                <Border Grid.Column="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="16">
+                    <Grid RowSpacing="12">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <StackPanel Spacing="4">
+                            <TextBlock x:Name="MindMapNodeExplainTitle" Text="Click any concept node to expand or explain with AI" Style="{StaticResource SubtitleTextBlockStyle}"/>
+                            <TextBox x:Name="MindMapNodeExplanationBox" AcceptsReturn="True" IsReadOnly="True" TextWrapping="Wrap" MinHeight="120" PlaceholderText="Selected concept explanation and citations will appear here..."/>
+                        </StackPanel>
+                        <TextBox x:Name="MindMapMermaidCodeBox" Grid.Row="1" Header="Mermaid Graph Definition" AcceptsReturn="True" IsReadOnly="True" FontFamily="Consolas, Courier New" FontSize="12"/>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <!-- ────────────────────────────────────────────────────────── -->
+            <!-- SECTION 8: AUDIO LEARNING STUDIO (Real TTS + MediaPlayer)  -->
+            <!-- ────────────────────────────────────────────────────────── -->
+            <Grid x:Name="AudioSectionPanel" Visibility="Collapsed" Margin="16" ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="340"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Border Grid.Column="0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="14">
+                    <Grid RowSpacing="10">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="Audio Overview Studio" Style="{StaticResource SubtitleTextBlockStyle}"/>
+                            <ComboBox x:Name="AudioTtsProviderComboBox" Header="TTS Engine" HorizontalAlignment="Stretch">
+                                <ComboBoxItem Content="Windows Speech (Offline WAV)" Tag="windows" IsSelected="True"/>
+                                <ComboBoxItem Content="Kokoro Neural TTS" Tag="kokoro"/>
+                                <ComboBoxItem Content="Piper Neural TTS" Tag="piper"/>
+                            </ComboBox>
+                            <TextBox x:Name="AudioFocusPromptBox" Header="Episode Focus (Optional)" PlaceholderText="What should Alex &amp; Maya focus on?" AcceptsReturn="True" MinHeight="64"/>
+                            <Button Click="OnGenerateAudioEpisodeClicked" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch" Content="Generate Transcript &amp; WAV Audio"/>
+                            <TextBlock Text="Audio Episode History" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="AudioHistoryListPanel" Spacing="6"/>
+                        </ScrollViewer>
+                    </Grid>
+                </Border>
+                <Border Grid.Column="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="16">
+                    <Grid RowSpacing="12">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <StackPanel Grid.Row="0" Spacing="2">
+                            <TextBlock x:Name="AudioPlayerTitleText" Text="No Audio Episode Loaded" Style="{StaticResource SubtitleTextBlockStyle}"/>
+                            <TextBlock x:Name="AudioPlayerMetaText" Text="Generate a two-host Audio Overview to play, seek, change speed, or export WAV." Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
+                        </StackPanel>
+                        <!-- Real Audio Player Bar -->
+                        <Border Grid.Row="1" Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="8" Padding="12">
+                            <Grid ColumnSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Button x:Name="AudioPlayPauseButton" Grid.Column="0" Click="OnAudioPlayPauseClicked" Style="{StaticResource AccentButtonStyle}" IsEnabled="False">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon x:Name="AudioPlayPauseIcon" Glyph="&#xE768;" FontSize="13"/>
+                                        <TextBlock x:Name="AudioPlayPauseText" Text="Play"/>
+                                    </StackPanel>
+                                </Button>
+                                <Slider x:Name="AudioSeekSlider" Grid.Column="1" Minimum="0" Maximum="100" Value="0" ValueChanged="OnAudioSeekChanged" VerticalAlignment="Center" IsEnabled="False"/>
+                                <TextBlock x:Name="AudioTimeText" Grid.Column="2" Text="00:00 / 00:00" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="AudioSpeedComboBox" Grid.Column="3" SelectionChanged="OnAudioSpeedChanged" Width="82">
+                                    <ComboBoxItem Content="0.75x" Tag="0.75"/>
+                                    <ComboBoxItem Content="1.0x" Tag="1.0" IsSelected="True"/>
+                                    <ComboBoxItem Content="1.25x" Tag="1.25"/>
+                                    <ComboBoxItem Content="1.5x" Tag="1.5"/>
+                                    <ComboBoxItem Content="2.0x" Tag="2.0"/>
+                                </ComboBox>
+                                <Button x:Name="AudioExportButton" Grid.Column="4" Click="OnAudioExportClicked" IsEnabled="False" Content="Export"/>
+                            </Grid>
                         </Border>
+                        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="AudioTranscriptTurnsPanel" Spacing="8"/>
+                        </ScrollViewer>
+                    </Grid>
+                </Border>
+            </Grid>
 
-                        <!-- Input Box & Buttons -->
+            <!-- ────────────────────────────────────────────────────────── -->
+            <!-- SECTION 9: GUIDED LEARNING COACH                           -->
+            <!-- ────────────────────────────────────────────────────────── -->
+            <Grid x:Name="GuidedSectionPanel" Visibility="Collapsed" Margin="16" ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="320"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Border Grid.Column="0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="14">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="Guided Mastery Coach" Style="{StaticResource SubtitleTextBlockStyle}"/>
+                            <TextBlock Text="Assesses understanding, adapts analogies, probes misconceptions, and tracks objectives." Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
+                            <TextBox x:Name="GuidedTopicTextBox" Header="Topic to Master" PlaceholderText="e.g. Wave-Particle Duality, Recursion..."/>
+                            <Button Click="OnStartGuidedSessionClicked" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch" Content="Start Guided Session"/>
+                            <TextBlock Text="Understanding Mastery:" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold"/>
+                            <ProgressBar x:Name="GuidedUnderstandingProgressBar" Minimum="0" Maximum="100" Value="0"/>
+                            <TextBlock x:Name="GuidedStageText" Text="Stage: Not Started" Style="{StaticResource CaptionTextBlockStyle}"/>
+                            <TextBlock Text="Past Guided Sessions" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" Margin="0,6,0,0"/>
+                            <StackPanel x:Name="GuidedSessionsListPanel" Spacing="6"/>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Border>
+                <Border Grid.Column="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="14">
+                    <Grid RowSpacing="10">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="GuidedConversationPanel" Spacing="10"/>
+                        </ScrollViewer>
                         <Grid Grid.Row="1" ColumnSpacing="8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-
-                            <TextBox x:Name="PromptTextBox"
-                                     Grid.Column="0"
-                                     PlaceholderText="Ask a grounded question or type '/' for slash commands..."
-                                     TextChanged="OnPromptTextChanged"
-                                     KeyDown="OnPromptKeyDown"
-                                     VerticalAlignment="Center"/>
-
-                            <Button x:Name="SendButton"
-                                    Grid.Column="1"
-                                    Click="OnSendClicked"
-                                    Style="{StaticResource AccentButtonStyle}"
-                                    VerticalAlignment="Center">
-                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <FontIcon Glyph="&#xE724;" FontSize="13"/>
-                                    <TextBlock Text="Ask"/>
-                                </StackPanel>
-                            </Button>
+                            <TextBox x:Name="GuidedResponseTextBox" PlaceholderText="Answer the coach's check question or explain in your own words..." AcceptsReturn="False"/>
+                            <Button x:Name="GuidedSubmitButton" Grid.Column="1" Click="OnSubmitGuidedResponseClicked" Style="{StaticResource AccentButtonStyle}" Content="Submit Response" IsEnabled="False"/>
                         </Grid>
                     </Grid>
-                </Grid>
-            </Border>
+                </Border>
+            </Grid>
 
-            <!-- ══════════════════════════════════════════════════════════════ -->
-            <!-- RIGHT PANEL: Studio Generation Tools & Learning Hub            -->
-            <!-- ══════════════════════════════════════════════════════════════ -->
-            <Border Grid.Column="2"
-                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                    BorderThickness="1"
-                    CornerRadius="8"
-                    Padding="12">
-                <ScrollViewer VerticalScrollBarVisibility="Auto">
-                    <StackPanel Spacing="14">
-                        <!-- Studio Header -->
-                        <TextBlock Text="Notebook Studio" Style="{StaticResource BodyStrongTextBlockStyle}"/>
+            <!-- ────────────────────────────────────────────────────────── -->
+            <!-- SECTION 10: STUDY PROGRESS & AI PROVIDER SETTINGS          -->
+            <!-- ────────────────────────────────────────────────────────── -->
+            <ScrollViewer x:Name="ProgressSectionPanel" Visibility="Collapsed" Padding="16">
+                <Grid ColumnSpacing="16" MaxWidth="1180">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
 
-                        <!-- Studio Tools Tiles (2 Columns Grid) -->
-                        <Grid ColumnSpacing="8" RowSpacing="8">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="*"/>
-                            </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                            </Grid.RowDefinitions>
-
-                            <!-- Audio Overview -->
-                            <Button Grid.Row="0" Grid.Column="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="10" Click="OnGenerateAudioOverviewClicked">
-                                <StackPanel Spacing="2">
-                                    <FontIcon Glyph="&#xE8D6;" FontSize="16" Foreground="{ThemeResource AccentFillColorDefaultBrush}"/>
-                                    <TextBlock Text="Audio Overview" FontWeight="SemiBold" FontSize="12"/>
-                                    <TextBlock Text="2-Host AI Podcast" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                </StackPanel>
-                            </Button>
-
-                            <!-- Video Overview -->
-                            <Button Grid.Row="0" Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="10" Click="OnGenerateVideoOverviewClicked">
-                                <StackPanel Spacing="2">
-                                    <FontIcon Glyph="&#xE714;" FontSize="16" Foreground="{ThemeResource AccentFillColorDefaultBrush}"/>
-                                    <TextBlock Text="Video Overview" FontWeight="SemiBold" FontSize="12"/>
-                                    <TextBlock Text="Narrated Slides" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                </StackPanel>
-                            </Button>
-
-                            <!-- Mind Map -->
-                            <Button Grid.Row="1" Grid.Column="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="10" Click="OnGenerateMindMapClicked">
-                                <StackPanel Spacing="2">
-                                    <FontIcon Glyph="&#xEA80;" FontSize="16" Foreground="{ThemeResource AccentFillColorDefaultBrush}"/>
-                                    <TextBlock Text="Mind Map" FontWeight="SemiBold" FontSize="12"/>
-                                    <TextBlock Text="Interactive Diagram" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                </StackPanel>
-                            </Button>
-
-                            <!-- Study Guide -->
-                            <Button Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="10" Click="OnGenerateStudyGuideClicked">
-                                <StackPanel Spacing="2">
-                                    <FontIcon Glyph="&#xE82D;" FontSize="16" Foreground="{ThemeResource AccentFillColorDefaultBrush}"/>
-                                    <TextBlock Text="Study Guide" FontWeight="SemiBold" FontSize="12"/>
-                                    <TextBlock Text="Exec Summary &amp; Qs" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                </StackPanel>
-                            </Button>
-
-                            <!-- Flashcards SM-2 -->
-                            <Button Grid.Row="2" Grid.Column="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="10" Click="OnGenerateFlashcardsClicked">
-                                <StackPanel Spacing="2">
-                                    <FontIcon Glyph="&#xE8F1;" FontSize="16" Foreground="{ThemeResource AccentFillColorDefaultBrush}"/>
-                                    <TextBlock Text="Flashcards" FontWeight="SemiBold" FontSize="12"/>
-                                    <TextBlock Text="SM-2 Spaced Rep" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                </StackPanel>
-                            </Button>
-
-                            <!-- Interactive Quiz -->
-                            <Button Grid.Row="2" Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="10" Click="OnGenerateQuizClicked">
-                                <StackPanel Spacing="2">
-                                    <FontIcon Glyph="&#xE73E;" FontSize="16" Foreground="{ThemeResource AccentFillColorDefaultBrush}"/>
-                                    <TextBlock Text="Practice Quiz" FontWeight="SemiBold" FontSize="12"/>
-                                    <TextBlock Text="Scored with Retry" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                </StackPanel>
-                            </Button>
-
-                            <!-- FAQs -->
-                            <Button Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="2" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="10" Click="OnGenerateFaqClicked">
-                                <StackPanel Spacing="2">
-                                    <FontIcon Glyph="&#xE897;" FontSize="16" Foreground="{ThemeResource AccentFillColorDefaultBrush}"/>
-                                    <TextBlock Text="FAQ Document" FontWeight="SemiBold" FontSize="12"/>
-                                    <TextBlock Text="Source-Grounded Questions &amp; Answers" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                </StackPanel>
-                            </Button>
-                        </Grid>
-
-                        <!-- Dynamic Studio Active Output Area -->
-                        <Border x:Name="StudioActiveOutputCard"
-                                Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                BorderThickness="1"
-                                CornerRadius="8"
-                                Padding="12"
-                                Visibility="Collapsed">
-                            <StackPanel x:Name="StudioActiveOutputPanel" Spacing="10"/>
-                        </Border>
-
-                        <!-- SPARK Learning Division Hub -->
-                        <Border Background="{ThemeResource LayerFillColorDefaultBrush}"
-                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                BorderThickness="1"
-                                CornerRadius="8"
-                                Padding="12">
-                            <StackPanel Spacing="10">
-                                <TextBlock Text="SPARK Learning Mode (NCERT)" Style="{StaticResource BodyStrongTextBlockStyle}"/>
-                                <Grid ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="*"/>
-                                    </Grid.ColumnDefinitions>
-                                    <ComboBox x:Name="NcertGradeComboBox" Grid.Column="0" Header="Grade" SelectionChanged="OnNcertSelectionChanged" HorizontalAlignment="Stretch">
-                                        <ComboBoxItem Content="Class 9"/>
-                                        <ComboBoxItem Content="Class 10" IsSelected="True"/>
-                                        <ComboBoxItem Content="Class 11"/>
-                                        <ComboBoxItem Content="Class 12"/>
-                                    </ComboBox>
-                                    <ComboBox x:Name="NcertSubjectComboBox" Grid.Column="1" Header="Subject" SelectionChanged="OnNcertSelectionChanged" HorizontalAlignment="Stretch">
-                                        <ComboBoxItem Content="Physics" IsSelected="True"/>
-                                        <ComboBoxItem Content="Chemistry"/>
-                                        <ComboBoxItem Content="Mathematics"/>
-                                        <ComboBoxItem Content="Biology"/>
-                                        <ComboBoxItem Content="Computer Science"/>
-                                    </ComboBox>
-                                </Grid>
-
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <Button x:Name="GenerateBoardQuestionsButton" Click="OnGenerateBoardQuestionsClicked" Style="{StaticResource AccentButtonStyle}">
-                                        <StackPanel Orientation="Horizontal" Spacing="6">
-                                            <FontIcon Glyph="&#xE82D;" FontSize="12"/>
-                                            <TextBlock Text="Board Questions"/>
-                                        </StackPanel>
-                                    </Button>
-                                    <Button x:Name="MalayalamExplainButton" Click="OnMalayalamExplainClicked">
-                                        <StackPanel Orientation="Horizontal" Spacing="6">
-                                            <FontIcon Glyph="&#xE774;" FontSize="12"/>
-                                            <TextBlock Text="മലയാളം Concept"/>
-                                        </StackPanel>
-                                    </Button>
-                                </StackPanel>
-                            </StackPanel>
-                        </Border>
-
-                        <!-- Saved Studio Artifacts List -->
-                        <StackPanel Spacing="6">
-                            <TextBlock Text="Saved Artifacts in Notebook" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                            <StackPanel x:Name="SavedArtifactsListPanel" Spacing="6"/>
+                    <Border Grid.Column="0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="16">
+                        <StackPanel Spacing="12">
+                            <TextBlock Text="Study Progress &amp; Weak-Topic Insights" Style="{StaticResource SubtitleTextBlockStyle}"/>
+                            <StackPanel x:Name="ProgressSummaryPanel" Spacing="8"/>
                         </StackPanel>
-                    </StackPanel>
-                </ScrollViewer>
-            </Border>
+                    </Border>
+
+                    <Border Grid.Column="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="16">
+                        <StackPanel Spacing="12">
+                            <TextBlock Text="Study AI Provider &amp; Preferences" Style="{StaticResource SubtitleTextBlockStyle}"/>
+                            <ComboBox x:Name="SettingsModelComboBox" Header="Preferred AI Model (Ollama / Gemini / OpenAI / Anthropic)" HorizontalAlignment="Stretch"/>
+                            <Button Click="OnRefreshAvailableModelsClicked" Content="Discover Live Models"/>
+                            <ComboBox x:Name="SettingsEmbeddingComboBox" Header="Vector Embedding Backend" HorizontalAlignment="Stretch">
+                                <ComboBoxItem Content="Auto (Ollama -> Gemini -> OpenAI -> LocalHash)" Tag="Auto" IsSelected="True"/>
+                                <ComboBoxItem Content="Ollama Local (/api/embed)" Tag="Ollama"/>
+                                <ComboBoxItem Content="Google Gemini (text-embedding-004)" Tag="Gemini"/>
+                                <ComboBoxItem Content="OpenAI (text-embedding-3-small)" Tag="OpenAI"/>
+                                <ComboBoxItem Content="Offline Hash Vector Only" Tag="LocalHash"/>
+                            </ComboBox>
+                            <TextBox x:Name="SettingsOllamaEmbedModelBox" Header="Ollama Embedding Model" Text="nomic-embed-text"/>
+                            <ComboBox x:Name="SettingsTtsComboBox" Header="Default Audio Overview TTS Engine" HorizontalAlignment="Stretch">
+                                <ComboBoxItem Content="Windows Speech (Offline WAV)" Tag="windows" IsSelected="True"/>
+                                <ComboBoxItem Content="Kokoro Local Neural TTS" Tag="kokoro"/>
+                                <ComboBoxItem Content="Piper Local Neural TTS" Tag="piper"/>
+                            </ComboBox>
+                            <CheckBox x:Name="SettingsStrictGroundingCheckBox" Content="Enable Strict Source Grounding by Default" IsChecked="True"/>
+                            <Button Click="OnSaveStudySettingsClicked" Style="{StaticResource AccentButtonStyle}" Content="Save Study Preferences"/>
+                            <TextBlock x:Name="SettingsTokenUsageText" Text="Tracked Token Usage: 0 input / 0 output" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+            </ScrollViewer>
         </Grid>
 
         <!-- ═════════ Row 4: Status Footer ═════════ -->
@@ -660,16 +1087,14 @@
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-
-                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="12">
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10">
                     <TextBlock Text="SPARK Study Division" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                     <TextBlock Text="•" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
-                    <TextBlock x:Name="FooterActiveNotebookText" Text="Active: General Research" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
+                    <TextBlock x:Name="FooterActiveNotebookText" Text="Active: None" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
                     <TextBlock Text="•" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
-                    <TextBlock Text="Grounded Retrieval Engine: Active" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                    <TextBlock x:Name="FooterProviderStatusText" Text="Provider: Checking..." Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                 </StackPanel>
-
-                <TextBlock Grid.Column="1" Text="NotebookLM Architecture: 100% Implemented" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
+                <TextBlock Grid.Column="1" Text="Source-Grounded AI Workspace" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
             </Grid>
         </Border>
     </Grid>

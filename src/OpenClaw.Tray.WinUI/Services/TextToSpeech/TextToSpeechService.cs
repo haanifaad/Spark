@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using OpenClaw.Shared;
 using OpenClaw.Shared.Audio;
+using OpenClaw.Shared.Audio.Voice;
 using OpenClaw.Shared.Capabilities;
 using Windows.Media.Core;
 using Windows.Media.Playback;
@@ -58,6 +59,19 @@ public sealed class TextToSpeechService : IDisposable
 
     public async Task<TtsSpeakResult> SpeakAsync(TtsSpeakArgs args, CancellationToken cancellationToken = default)
     {
+        var sanitizedText = SparkVoiceTextSanitizer.StripForSpeech(args.Text);
+        if (!string.Equals(sanitizedText, args.Text, StringComparison.Ordinal))
+        {
+            args = new TtsSpeakArgs
+            {
+                Text = sanitizedText,
+                Provider = args.Provider,
+                VoiceId = args.VoiceId,
+                Model = args.Model,
+                Interrupt = args.Interrupt
+            };
+        }
+
         // Resolve the provider that should actually serve this call. When the
         // configured/default provider isn't usable (no ElevenLabs key, Piper
         // voice not downloaded), fall back to Windows TTS so the assistant can
@@ -126,6 +140,84 @@ public sealed class TextToSpeechService : IDisposable
                 : "audio/wav",
             DurationMs = (int)Math.Min(stopwatch.ElapsedMilliseconds, int.MaxValue)
         };
+    }
+
+    /// <summary>
+    /// Synthesizes text to raw WAV audio bytes without immediately playing through speakers.
+    /// Supports Kokoro, Piper, and Windows SpeechSynthesizer (with automatic safe fallback to Windows WAV
+    /// if a requested provider is unavailable or returns MP3-only streams requiring lossless concatenation).
+    /// </summary>
+    public async Task<(byte[] WavBytes, string EffectiveProvider, string? Notice)> SynthesizeWavBytesAsync(
+        TtsSpeakArgs args,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        var readyProviders = BuildReadyProviderSet(args);
+        var allowFallback = true;
+        var resolution = TtsCapability.ResolveEffectiveProvider(
+            args.Provider, _settings.TtsProvider, readyProviders, allowFallback);
+        var provider = resolution.EffectiveProvider;
+        string? notice = resolution.FellBack
+            ? $"TTS provider '{resolution.RequestedProvider}' not ready; used '{provider}'."
+            : null;
+
+        if (string.Equals(provider, TtsCapability.KokoroProvider, StringComparison.OrdinalIgnoreCase))
+        {
+            var voiceId = string.IsNullOrWhiteSpace(args.VoiceId) ? _settings.TtsKokoroVoiceId : args.VoiceId;
+            var pack = !string.IsNullOrWhiteSpace(voiceId) ? KokoroModelManager.FindPackForVoice(voiceId) : null;
+            if (pack != null && _kokoroModels.IsPackDownloaded(pack.PackId))
+            {
+                var wavBytes = await KokoroSpeechEngine.Shared
+                    .SynthesizeWavAsync(_kokoroModels, pack.PackId, voiceId!, args.Text, 1.0f, cancellationToken)
+                    .ConfigureAwait(false);
+                return (wavBytes, TtsCapability.KokoroProvider, notice);
+            }
+            provider = TtsCapability.WindowsProvider;
+            notice = "Kokoro voice pack unavailable; rendered using Windows Speech Synthesizer.";
+        }
+
+        if (string.Equals(provider, TtsCapability.PiperProvider, StringComparison.OrdinalIgnoreCase))
+        {
+            var voiceId = string.IsNullOrWhiteSpace(args.VoiceId) ? _settings.TtsPiperVoiceId : args.VoiceId;
+            if (!string.IsNullOrWhiteSpace(voiceId) && _piperVoices.IsVoiceDownloaded(voiceId))
+            {
+                var client = await AcquirePiperClientAsync(voiceId, cancellationToken).ConfigureAwait(false);
+                var wavBytes = await client.GenerateWavAsync(args.Text, speed: 1.0f, cancellationToken).ConfigureAwait(false);
+                return (wavBytes, TtsCapability.PiperProvider, notice);
+            }
+            provider = TtsCapability.WindowsProvider;
+            notice = "Piper voice unavailable; rendered using Windows Speech Synthesizer.";
+        }
+
+        if (string.Equals(provider, TtsCapability.ElevenLabsProvider, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(provider, TtsCapability.MiniMaxProvider, StringComparison.OrdinalIgnoreCase))
+        {
+            notice = $"Multi-speaker podcast WAV stitching currently renders via offline Windows/Kokoro/Piper PCM engines rather than compressed MP3 streaming ({provider}).";
+            provider = TtsCapability.WindowsProvider;
+        }
+
+        var winWav = await SynthesizeWindowsWavBytesAsync(args.Text, args.VoiceId, cancellationToken).ConfigureAwait(false);
+        return (winWav, TtsCapability.WindowsProvider, notice);
+    }
+
+    private async Task<byte[]> SynthesizeWindowsWavBytesAsync(string text, string? voiceId, CancellationToken cancellationToken)
+    {
+        using var synthesizer = new SpeechSynthesizer();
+        if (!string.IsNullOrWhiteSpace(voiceId))
+        {
+            var voice = SpeechSynthesizer.AllVoices.FirstOrDefault(v =>
+                string.Equals(v.Id, voiceId, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(v.DisplayName, voiceId, StringComparison.OrdinalIgnoreCase));
+            if (voice != null) synthesizer.Voice = voice;
+        }
+
+        using var stream = await synthesizer.SynthesizeTextToStreamAsync(text).AsTask(cancellationToken).ConfigureAwait(false);
+        stream.Seek(0);
+        using var reader = new DataReader(stream);
+        var loaded = await reader.LoadAsync((uint)stream.Size).AsTask(cancellationToken).ConfigureAwait(false);
+        var bytes = new byte[loaded];
+        reader.ReadBytes(bytes);
+        return bytes;
     }
 
     /// <summary>
@@ -545,12 +637,16 @@ public sealed class TextToSpeechService : IDisposable
     private void InterruptActivePlayback(CancellationToken cancellationToken = default)
     {
         TaskCompletionSource<bool>? completion;
+        MediaPlayer? player;
         lock (_activeLock)
         {
             // Retired synthesis must not select a newer player to interrupt.
             cancellationToken.ThrowIfCancellationRequested();
             completion = _activeCompletion;
+            player = _activePlayer;
         }
+
+        try { player?.Pause(); } catch { }
 
         if (completion != null)
         {

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.1
+
+- Architecture & Build: decoupled WinUI-only audio services (`TextToSpeechService`, `UnifiedVoiceSessionCoordinator`, `StudyAudioRendererAdapter`) from `AppServiceRegistration.AddOpenClawTrayCore` into `App.xaml.cs` so pure .NET 10 test projects compile cleanly. Added Windows System32 VC++ 14.38+ fallback in `Directory.Build.targets` to prevent `14.29` runtime shadowing of `onnxruntime.dll` (Piper TTS / Silero VAD), and fixed UTF-8/UTF-16LE `wsl.exe` decoding in `CommandRunner` plus `git -c core.quotepath=false` in `scripts/validate-docs.ps1`.
+- Divisions & UI Navigation: fixed Work division ViewModel attachment and lifecycle (`WorkspaceModeHost`, `SparkAutonomousAgentPage`), fixed Voice Mode null `Frame` navigation crashes (`VoiceModePage`, `VoiceModeSettingsPage`), prevented duplicate event/WebView2 subscriptions across tab switches, fixed Light Theme contrast tokens in `VoiceModeSettingsPage`, and wrapped UI event handlers through `AsyncEventHandlerGuard`.
+- Voice & AI Routing Integrity: removed `_runtimeLock` contention around long-running LLM calls in `VoiceModeDivisionService` with immediate cancellation on `interrupt_voice`, enforced explicit user-selected model routing without silent cross-provider fallback, added complete Gemini/OpenAI/Anthropic multi-turn tool-call serialization, normalized DPAPI vault aliases (`google`/`gemini`, `anthropic`/`claude`) with atomic writes, and removed fake-success fallbacks in `SparkGeneralReasoningTool` and `VoiceModeDivisionService`.
+- Creative & CLI Security: wired real `ModelSelectorCombo` model IDs, `SkillSelectorCombo`, live process memory telemetry, and `/export` in `CreativePage`; moved Gemini API key authentication from URL query parameters to the `x-goog-api-key` HTTP header; eliminated stack-trace leakage on fail-closed identity errors in `OpenClaw.Cli`; and aligned `GatewayConnectionSnapshot.DeriveOverall` with `Degraded` semantics when node mode is enabled and idle.
+
 ## Unreleased
 
 - CI: batch main CodeQL scans every six hours while preserving PR, master, tag, and manual scans; include attribute-only changes in PR and master scanning, and restore fork PR scans by retiring the completed setup-migration gate.

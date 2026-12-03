@@ -351,4 +351,168 @@ public sealed class StudyNotebookLmTests : IDisposable
         Assert.Contains("പ്രധാന ആശയം", explanation);
         Assert.Contains("വിശദീകരണം", explanation);
     }
+
+    [Fact]
+    public async Task Notebook_RenameDuplicateSearchChatHistoryAndExport_PersistCleanly()
+    {
+        var nb = await _notebookService.CreateNotebookAsync("Quantum Optics", "Photon interference notes", null, "opt_user");
+        var doc = await _ingestionService.IngestPastedTextAsync(
+            "Interference Notes",
+            "Constructive interference occurs when path difference is an integer multiple of wavelength. Destructive interference occurs at half-integer multiples.",
+            "opt_user");
+        await _notebookService.AddSourceAsync(nb.Id, doc.Id, "opt_user");
+
+        var renamed = await _notebookService.RenameNotebookAsync(nb.Id, "Wave & Quantum Optics", "Updated description", "opt_user");
+        Assert.Equal("Wave & Quantum Optics", renamed.Title);
+        Assert.Equal("Updated description", renamed.Description);
+
+        var hits = await _notebookService.SearchNotebooksAsync("Quantum", "opt_user");
+        Assert.Single(hits);
+        Assert.Equal(nb.Id, hits[0].Id);
+
+        await _notebookService.AddNotebookMessageAsync(new StudyNotebookMessage
+        {
+            Id = "msg-1",
+            NotebookId = nb.Id,
+            UserId = "opt_user",
+            Sender = StudyMessageSender.User,
+            Content = "What causes constructive interference?"
+        }, "opt_user");
+
+        var messages = await _notebookService.ListNotebookMessagesAsync(nb.Id, "opt_user");
+        Assert.Single(messages);
+
+        var copy = await _notebookService.DuplicateNotebookAsync(nb.Id, null, "opt_user");
+        Assert.Contains("Copy", copy.Title);
+        Assert.Contains(doc.Id, copy.SourceDocumentIds);
+
+        var md = await _notebookService.ExportNotebookMarkdownAsync(nb.Id, "opt_user");
+        Assert.Contains("Wave & Quantum Optics", md);
+        Assert.Contains("What causes constructive interference?", md);
+
+        Assert.True(await _notebookService.ClearNotebookMessagesAsync(nb.Id, "opt_user"));
+        Assert.Empty(await _notebookService.ListNotebookMessagesAsync(nb.Id, "opt_user"));
+    }
+
+    [Fact]
+    public async Task Ingestion_CsvAndUnextractableMedia_BehaveHonestly()
+    {
+        var csvPath = Path.Combine(_tempDir, "experiment.csv");
+        await File.WriteAllTextAsync(csvPath, "Trial,Voltage,Current\n1,5.0,0.25\n2,10.0,0.50\n");
+
+        var csvDoc = await _ingestionService.IngestFileAsync(csvPath, "lab_user");
+        Assert.Equal(DocumentProcessingStatus.Indexed, csvDoc.Status);
+        var csvPreview = await _ingestionService.GetSourcePreviewAsync(csvDoc.Id, "lab_user");
+        Assert.Contains("Voltage", csvPreview);
+        Assert.Contains("0.50", csvPreview);
+
+        // 1x1 PNG without Vision model configured must honestly mark Failed instead of faking OCR text
+        var pngPath = Path.Combine(_tempDir, "scan.png");
+        byte[] minimalPng = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+        await File.WriteAllBytesAsync(pngPath, minimalPng);
+
+        var imgDoc = await _ingestionService.IngestFileAsync(pngPath, "lab_user");
+        Assert.Equal(DocumentProcessingStatus.Failed, imgDoc.Status);
+        Assert.False(string.IsNullOrWhiteSpace(imgDoc.ErrorMessage));
+
+        // Audio without Whisper loaded must honestly fail rather than fabricating transcript prose
+        var wavPath = Path.Combine(_tempDir, "lecture.wav");
+        await File.WriteAllBytesAsync(wavPath, [0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45]);
+        var audioDoc = await _ingestionService.IngestAudioFileAsync(wavPath, "lab_user");
+        Assert.Equal(DocumentProcessingStatus.Failed, audioDoc.Status);
+        Assert.Contains("Whisper", audioDoc.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Studio_All12Materials_ManualFlashcards_AndExtendedQuizFlow()
+    {
+        var nb = await _notebookService.CreateNotebookAsync("Thermodynamics", "Laws and entropy", null, "thermo_user");
+        var doc = await _ingestionService.IngestPastedTextAsync(
+            "Thermodynamics Primer",
+            "The First Law of Thermodynamics states conservation of energy: internal energy change equals heat added minus work done. Entropy is a measure of disorder that never decreases in an isolated spontaneous process.",
+            "thermo_user");
+        await _notebookService.AddSourceAsync(nb.Id, doc.Id, "thermo_user");
+
+        // Verify all 12 StudyMaterialKind generators produce grounded persisted output + allow manual editing
+        foreach (StudyMaterialKind kind in Enum.GetValues<StudyMaterialKind>())
+        {
+            var mat = await _studioServices.GenerateStudyMaterialAsync(nb.Id, kind, "Entropy", null, "thermo_user");
+            Assert.NotNull(mat);
+            Assert.Equal(kind, mat.MaterialKind);
+            Assert.False(string.IsNullOrWhiteSpace(mat.MarkdownContent));
+        }
+
+        var savedList = await _studioServices.ListStudyMaterialsAsync(nb.Id, "thermo_user");
+        Assert.True(savedList.Count >= 12);
+
+        var edited = savedList[0] with { MarkdownContent = savedList[0].MarkdownContent + "\n\n## Edited Note\nVerified!" };
+        var reSaved = await _studioServices.SaveStudyMaterialAsync(edited, "thermo_user");
+        Assert.Contains("Edited Note", reSaved.MarkdownContent);
+
+        // Manual flashcard creation inside a deck
+        var deck = await _studioServices.GenerateFlashcardDeckAsync(nb.Id, 2, FlashcardDifficulty.Medium, "thermo_user");
+        var updatedDeck = await _studioServices.CreateManualFlashcardAsync(
+            deck.Id,
+            "State the Second Law.",
+            "Total entropy of an isolated system can never decrease.",
+            FlashcardDifficulty.Hard,
+            "Entropy",
+            "Think about arrow of time",
+            "thermo_user");
+        Assert.Contains(updatedDeck.Cards, c => c.Front.Contains("Second Law"));
+
+        // Configurable FillInTheBlank quiz + text submission + RetakeIncorrectQuestionsAsync
+        var quiz = await _studioServices.GenerateConfiguredQuizAsync(
+            nb.Id, 2, QuizQuestionType.FillInTheBlank, FlashcardDifficulty.Medium, "Entropy", 120, null, "thermo_user");
+        Assert.Equal(2, quiz.Questions.Count);
+        Assert.Equal(120, quiz.TimeLimitSeconds);
+
+        var q1 = quiz.Questions[0];
+        var q2 = quiz.Questions[1];
+        var rightKeyword = q1.AcceptedKeywords.FirstOrDefault() ?? "entropy";
+        await _studioServices.SubmitTextAnswerAsync(quiz.Id, q1.Id, rightKeyword, "thermo_user");
+        var graded = await _studioServices.SubmitTextAnswerAsync(quiz.Id, q2.Id, "completely_unrelated_wrong_token_xyz", "thermo_user");
+
+        Assert.Equal(1, graded.TotalScore);
+        Assert.NotEmpty(graded.WeakTopics);
+
+        var retryMissed = await _studioServices.RetakeIncorrectQuestionsAsync(quiz.Id, "thermo_user");
+        Assert.Single(retryMissed.Questions);
+        Assert.Null(retryMissed.Questions[0].IsCorrect);
+    }
+
+    [Fact]
+    public async Task Studio_MindMapExplain_GuidedLearning_And_ContextHelpers()
+    {
+        var nb = await _notebookService.CreateNotebookAsync("Neuroscience", "Synaptic plasticity", null, "neuro_user");
+        var doc = await _ingestionService.IngestPastedTextAsync(
+            "Synaptic Notes",
+            "Long-term potentiation strengthens synapses based on recent patterns of activity using NMDA receptors and calcium influx.",
+            "neuro_user");
+        await _notebookService.AddSourceAsync(nb.Id, doc.Id, "neuro_user");
+
+        var map = await _studioServices.GenerateMindMapAsync(nb.Id, "Synaptic Plasticity", "neuro_user");
+        Assert.NotEmpty(map.Nodes);
+        var explanation = await _studioServices.ExplainMindMapNodeAsync(map.Id, map.Nodes[0].Id, null, "neuro_user");
+        Assert.False(string.IsNullOrWhiteSpace(explanation));
+
+        var guidedService = new StudyGuidedLearningService(_dataStore, _notebookService, null);
+        var session = await guidedService.StartSessionAsync(nb.Id, "Long-Term Potentiation", EducationLevel.University, LearningLanguage.English, null, "neuro_user");
+        Assert.Equal(GuidedLearningStage.DiagnosticAssessment, session.CurrentStage);
+        Assert.Single(session.Turns);
+
+        var turn2 = await guidedService.SubmitLearnerResponseAsync(session.Id, "NMDA receptors allow calcium influx to strengthen synapses over time.", null, "neuro_user");
+        Assert.True(turn2.UnderstandingScore > session.UnderstandingScore);
+        Assert.True(turn2.Turns.Count >= 3);
+
+        // Embedding service & think-block sanitizer
+        var embedder = new StudyEmbeddingService();
+        var emb = await embedder.EmbedTextAsync("synaptic plasticity NMDA receptors", "local-hash");
+        Assert.NotEmpty(emb.Vector);
+        double norm = Math.Sqrt(emb.Vector.Sum(x => (double)x * x));
+        Assert.InRange(norm, 0.98, 1.02);
+
+        var cleaned = StudyContextBuilder.CleanThinkingContent("<think>internal chain of thought</think>Final clean answer.");
+        Assert.Equal("Final clean answer.", cleaned);
+    }
 }

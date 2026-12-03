@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text.Json.Serialization;
+using OpenClaw.Shared.Divisions;
 
 namespace OpenClaw.Shared.Memory;
 
@@ -92,6 +93,8 @@ public sealed record MemoryRecord
     public string? Provenance { get; init; }
     public double Confidence { get; init; } = 1.0;
     public MemoryTrustLevel TrustLevel { get; init; } = MemoryTrustLevel.AgentSynthesized;
+    public SparkDivision? OwnerMode { get; init; }
+    public IReadOnlyList<SparkDivision>? SharedWithModes { get; init; }
     public float[]? Embedding { get; init; }
     public bool IsPinned { get; init; }
     public bool IsArchived { get; init; }
@@ -138,6 +141,9 @@ public sealed record MemoryFilter
     public DateTimeOffset? CreatedBefore { get; init; }
     public double MinConfidence { get; init; } = 0.0;
     public MemoryTrustLevel? TrustLevel { get; init; }
+    public SparkDivision? CallerMode { get; init; }
+    public IReadOnlyList<MemoryScope>? ExplicitScopes { get; init; }
+    public MemoryTrustLevel? TrustFloor { get; init; }
     public SearchMode SearchMode { get; init; } = SearchMode.Hybrid;
     public float[]? QueryEmbedding { get; init; }
 }

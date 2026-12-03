@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using OpenClaw.Shared.Coding.Agents;
 using OpenClaw.Shared.Coding.Context;
+using OpenClaw.Shared.Coding.Diagnostics;
 using OpenClaw.Shared.Coding.Files;
 using OpenClaw.Shared.Coding.Git;
 using OpenClaw.Shared.Coding.Memory;
@@ -17,6 +18,8 @@ using OpenClaw.Shared.Coding.Planning;
 using OpenClaw.Shared.Coding.Repository;
 using OpenClaw.Shared.Coding.Sessions;
 using OpenClaw.Shared.Coding.Terminal;
+using OpenClaw.Shared.Security.Approvals;
+using OpenClaw.Shared.Tools.Reversal;
 
 namespace OpenClaw.Shared.Coding.Orchestrator;
 
@@ -41,6 +44,10 @@ public sealed partial class CodingAgentOrchestrator
     private readonly CodingMemoryManager? _memory;
     private readonly CodingContextManager _contextManager;
     private readonly CodingSessionManager _sessionManager;
+    private readonly ISparkReversalManager _reversalManager;
+    private readonly ISparkApprovalManager? _approvalManager;
+    private readonly ILspDiagnosticsProvider _lspProvider;
+    private readonly SnapshotService _snapshotService;
 
     private CodingSession _activeSession;
     private RepositoryAnalysis? _cachedAnalysis;
@@ -65,12 +72,19 @@ public sealed partial class CodingAgentOrchestrator
     public CodeReviewAgent Reviewer => _reviewer;
     public CodingMemoryManager? Memory => _memory;
     public CodingSessionManager SessionManager => _sessionManager;
+    public ISparkReversalManager ReversalManager => _reversalManager;
+    public ILspDiagnosticsProvider LspDiagnostics => _lspProvider;
+    public SnapshotService Snapshots => _snapshotService;
 
     public CodingAgentOrchestrator(
         string workspaceRoot,
         CodingPermissionManager? permissions = null,
         CodingMemoryManager? memory = null,
-        CodingSessionManager? sessionManager = null)
+        CodingSessionManager? sessionManager = null,
+        ISparkReversalManager? reversalManager = null,
+        ISparkApprovalManager? approvalManager = null,
+        ILspDiagnosticsProvider? lspProvider = null,
+        SnapshotService? snapshotService = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
         _workspaceRoot = Path.GetFullPath(workspaceRoot);
@@ -89,6 +103,10 @@ public sealed partial class CodingAgentOrchestrator
         _memory = memory;
         _contextManager = new CodingContextManager();
         _sessionManager = sessionManager ?? new CodingSessionManager();
+        _reversalManager = reversalManager ?? new SparkReversalManager();
+        _approvalManager = approvalManager;
+        _lspProvider = lspProvider ?? new LspDiagnosticsProvider();
+        _snapshotService = snapshotService ?? new SnapshotService(_workspaceRoot);
 
         _activeSession = _sessionManager.CreateSession(_workspaceRoot);
     }
@@ -227,7 +245,7 @@ public sealed partial class CodingAgentOrchestrator
                     }
                     else
                     {
-                        step = step with { ResultSummary = "Implementation generated and applied." };
+                        throw new InvalidOperationException("No coding model configured. Configure a coding model in Default Model / Local AI.");
                     }
                 }
                 else if (step.Id.Contains("review", StringComparison.OrdinalIgnoreCase))
@@ -316,6 +334,34 @@ public sealed partial class CodingAgentOrchestrator
 
         PublishActivity(CodingAgentActivityType.Completed, $"Edited {filePath} (+{record.Diff?.Additions} -{record.Diff?.Deletions})");
         return record;
+    }
+
+    /// <summary>
+    /// Atomically applies an OpenCode "*** Begin Patch" multi-file envelope with rollback protection.
+    /// </summary>
+    public async Task<IReadOnlyList<FileChangeRecord>> ApplyBeginPatchAsync(
+        string patchText,
+        CancellationToken ct = default)
+    {
+        var isAllowed = await _permissions.RequestPermissionAsync(
+            CodingPermissionLevel.WorkspaceFileModification,
+            "Apply Multi-File Patch",
+            _workspaceRoot,
+            "Apply transactional Begin Patch batch",
+            ct);
+
+        if (!isAllowed)
+            throw new UnauthorizedAccessException("Multi-file patch application was not permitted.");
+
+        PublishActivity(CodingAgentActivityType.EditingFile, "Applying transactional multi-file Begin Patch...");
+        var records = await _editingEngine.ApplyBeginPatchAsync(patchText, _reversalManager, ct);
+        foreach (var rec in records)
+        {
+            _activeSession.ModifiedFiles.Add(rec);
+            FileChanged?.Invoke(this, rec);
+        }
+        PublishActivity(CodingAgentActivityType.Completed, $"Applied Begin Patch across {records.Count} file(s).");
+        return records;
     }
 
     /// <summary>

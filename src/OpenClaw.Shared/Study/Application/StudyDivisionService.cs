@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using OpenClaw.Shared.Audio;
 using OpenClaw.Shared.Inference;
 using OpenClaw.Shared.Inference.Routing;
 using OpenClaw.Shared.Memory;
@@ -10,6 +11,7 @@ using OpenClaw.Shared.Study.Commands;
 using OpenClaw.Shared.Study.Contracts;
 using OpenClaw.Shared.Study.Domain;
 using OpenClaw.Shared.Study.Infrastructure;
+using OpenClaw.Shared.Study.Knowledge;
 using OpenClaw.Shared.Study.Orchestration;
 using OpenClaw.Shared.Study.Skills;
 using OpenClaw.Shared.Study.Tools;
@@ -42,6 +44,8 @@ public sealed class StudyDivisionService : IStudyDivisionService, IDisposable
     private readonly IStudyNotebookService _notebooks;
     private readonly StudioServices _studioServices;
     private readonly ISparkLearningService _learningSystem;
+    private readonly IGuidedLearningService _guidedLearning;
+    private readonly IStudyEmbeddingProvider _embeddings;
     private readonly IDisposable? _messageSubscription;
     private readonly IDisposable? _progressSubscription;
 
@@ -75,6 +79,8 @@ public sealed class StudyDivisionService : IStudyDivisionService, IDisposable
     public ISpacedRepetitionService Flashcards => _studioServices;
     public IQuizService Quizzes => _studioServices;
     public ISparkLearningService LearningSystem => _learningSystem;
+    public IGuidedLearningService GuidedLearning => _guidedLearning;
+    public IStudyEmbeddingProvider Embeddings => _embeddings;
 
     public StudyNotebook? ActiveNotebook => _activeNotebook;
     public StudyCourse? ActiveCourse => _activeCourse;
@@ -98,7 +104,11 @@ public sealed class StudyDivisionService : IStudyDivisionService, IDisposable
         IStudyToolRegistry? toolRegistry = null,
         IStudyCommandRegistry? commandRegistry = null,
         IStudyCommandParser? commandParser = null,
-        IStudyExecutionPipeline? executionPipeline = null)
+        IStudyExecutionPipeline? executionPipeline = null,
+        IStudyEmbeddingProvider? embeddingProvider = null,
+        IStudyAudioRenderer? audioRenderer = null,
+        IGuidedLearningService? guidedLearningService = null,
+        ISpeechToTextService? speechToTextService = null)
     {
         _dataStore = dataStore ?? new StudyDataStore();
         _eventBus = eventBus ?? new StudyEventBus();
@@ -130,14 +140,16 @@ public sealed class StudyDivisionService : IStudyDivisionService, IDisposable
             _tutorService,
             modelRouter);
 
-        _knowledge = new OpenClaw.Shared.Study.Knowledge.StudyKnowledgeService(_dataStore);
-        _ingestion = new OpenClaw.Shared.Study.Knowledge.StudyDocumentIngestionService(_dataStore);
-        _search = new OpenClaw.Shared.Study.Knowledge.StudySearchService(_dataStore);
+        _embeddings = embeddingProvider ?? new StudyEmbeddingService();
+        _knowledge = new StudyKnowledgeService(_dataStore);
+        _ingestion = new StudyDocumentIngestionService(_dataStore, _embeddings, inferenceEngine, speechToTextService);
+        _search = new StudySearchService(_dataStore, null, _embeddings);
         _research = new OpenClaw.Shared.Study.Research.StudyResearchService(_dataStore);
         _notebooks = new StudyNotebookService(_dataStore);
-        _studioServices = new StudioServices(_dataStore, _notebooks, inferenceEngine);
+        _studioServices = new StudioServices(_dataStore, _notebooks, inferenceEngine, audioRenderer);
         _learningSystem = new SparkLearningService(_dataStore, inferenceEngine);
-        _groundedAI = new OpenClaw.Shared.Study.Knowledge.StudyGroundedAnswerSynthesizer(_search, inferenceEngine, _dataStore);
+        _guidedLearning = guidedLearningService ?? new StudyGuidedLearningService(_dataStore, _notebooks, inferenceEngine);
+        _groundedAI = new StudyGroundedAnswerSynthesizer(_search, inferenceEngine, _dataStore);
 
         _api = new StudyApiService(
             _dataStore,
@@ -430,6 +442,12 @@ public sealed class StudyDivisionService : IStudyDivisionService, IDisposable
 
         return result;
     }
+
+    public Task<StudyDivisionSettings> GetSettingsAsync(string userId = "default", CancellationToken ct = default)
+        => _dataStore.GetStudyDivisionSettingsAsync(userId, ct);
+
+    public Task<StudyDivisionSettings> SaveSettingsAsync(StudyDivisionSettings settings, string userId = "default", CancellationToken ct = default)
+        => _dataStore.SaveStudyDivisionSettingsAsync(settings, userId, ct);
 
     public void Dispose()
     {

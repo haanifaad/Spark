@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -20,8 +21,22 @@ public sealed record GroundedAnswerResult(
     long SearchDurationMs,
     IReadOnlyList<StudyChunkCitation>? VerifiedCitations = null,
     string? ModelUsed = null,
-    long InferenceDurationMs = 0
+    long InferenceDurationMs = 0,
+    int InputTokens = 0,
+    int OutputTokens = 0,
+    string? LimitationNotice = null
 );
+
+public sealed record GroundedAnswerStreamChunk(
+    string? TextDelta,
+    bool IsCompleted,
+    GroundedAnswerResult? FinalResult = null);
+
+public sealed record StudyCitationVerificationResult(
+    bool AllCitationsValid,
+    IReadOnlyList<StudyChunkCitation> ValidCitations,
+    IReadOnlyList<string> RejectedHallucinatedIds,
+    string SanitizedMarkdown);
 
 /// <summary>
 /// Orchestrates Retrieval-Augmented Generation (RAG), synthesizing educational answers grounded
@@ -76,23 +91,126 @@ public sealed class StudyGroundedAnswerSynthesizer
         bool strictGroundedOnly = true,
         CancellationToken ct = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(query);
-        var searchSw = Stopwatch.StartNew();
+        return await GenerateNotebookGroundedAnswerCoreAsync(
+            query, notebookId, activeSourceIds, collectionId, userId, mode, language, strictGroundedOnly, null, null, ct).ConfigureAwait(false);
+    }
 
-        // 1. Retrieve candidates from indexed corpus
+    public async Task<GroundedAnswerResult> GenerateNotebookGroundedAnswerWithHistoryAsync(
+        string query,
+        string? notebookId = null,
+        IReadOnlyList<string>? activeSourceIds = null,
+        string? collectionId = null,
+        string userId = "default",
+        TeachingMode mode = TeachingMode.Standard,
+        LearningLanguage language = LearningLanguage.English,
+        bool strictGroundedOnly = true,
+        string? modelId = null,
+        IReadOnlyList<StudyNotebookMessage>? conversationHistory = null,
+        CancellationToken ct = default)
+    {
+        return await GenerateNotebookGroundedAnswerCoreAsync(
+            query, notebookId, activeSourceIds, collectionId, userId, mode, language, strictGroundedOnly, modelId, conversationHistory, ct).ConfigureAwait(false);
+    }
+
+    public async IAsyncEnumerable<GroundedAnswerStreamChunk> StreamNotebookGroundedAnswerAsync(
+        string query,
+        string? notebookId = null,
+        IReadOnlyList<string>? activeSourceIds = null,
+        string? collectionId = null,
+        string userId = "default",
+        TeachingMode mode = TeachingMode.Standard,
+        LearningLanguage language = LearningLanguage.English,
+        bool strictGroundedOnly = true,
+        string? modelId = null,
+        IReadOnlyList<StudyNotebookMessage>? conversationHistory = null,
+        [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(query);
+        var (matchingChunks, searchMs) = await RetrieveNotebookChunksAsync(query, activeSourceIds, collectionId, userId, ct).ConfigureAwait(false);
+
+        if (matchingChunks.Count == 0 || _inferenceEngine == null)
+        {
+            var single = await GenerateNotebookGroundedAnswerCoreAsync(
+                query, notebookId, activeSourceIds, collectionId, userId, mode, language, strictGroundedOnly, modelId, conversationHistory, ct).ConfigureAwait(false);
+            yield return new GroundedAnswerStreamChunk(single.Answer, true, single);
+            yield break;
+        }
+
+        var effectiveModelId = await ResolvePreferredModelIdAsync(modelId, userId, ct).ConfigureAwait(false);
+        var req = BuildInferenceRequest(query, matchingChunks, mode, language, effectiveModelId, conversationHistory);
+        var inferenceSw = Stopwatch.StartNew();
+        var raw = new StringBuilder();
+        string actualModel = effectiveModelId ?? "spark-inference";
+        int inTok = 0, outTok = 0;
+        string? streamError = null;
+
+        await foreach (var ev in _inferenceEngine.StreamChatAsync(req, ct).ConfigureAwait(false))
+        {
+            if (!string.IsNullOrEmpty(ev.ErrorMessage))
+            {
+                streamError = ev.ErrorMessage;
+                break;
+            }
+            if (!string.IsNullOrEmpty(ev.ModelUsed)) actualModel = ev.ModelUsed;
+            if (ev.InputTokens.HasValue) inTok = ev.InputTokens.Value;
+            if (ev.OutputTokens.HasValue) outTok = ev.OutputTokens.Value;
+            if (!string.IsNullOrEmpty(ev.TextDelta))
+            {
+                raw.Append(ev.TextDelta);
+                yield return new GroundedAnswerStreamChunk(ev.TextDelta, false);
+            }
+        }
+
+        inferenceSw.Stop();
+
+        var cleaned = StudyContextBuilder.CleanThinkingContent(raw.ToString());
+        if (!string.IsNullOrEmpty(streamError) || string.IsNullOrWhiteSpace(cleaned))
+        {
+            var fallbackResult = BuildDeterministicGroundedResult(
+                matchingChunks, mode, language, searchMs, inferenceSw.ElapsedMilliseconds,
+                $"AI provider unavailable ({streamError ?? "empty response"}); displaying verified source passages directly.");
+            yield return new GroundedAnswerStreamChunk(null, true, fallbackResult);
+            yield break;
+        }
+
+        var verifiedCitations = new List<StudyChunkCitation>();
+        var verifiedAnswer = VerifyAndFormatCitations(cleaned, matchingChunks, verifiedCitations);
+        await RecordTokenUsageAsync(userId, inTok, outTok, ct).ConfigureAwait(false);
+
+        var final = new GroundedAnswerResult(
+            Answer: verifiedAnswer,
+            IsGroundedInSources: true,
+            CitedSources: matchingChunks,
+            SearchDurationMs: searchMs,
+            VerifiedCitations: verifiedCitations,
+            ModelUsed: actualModel,
+            InferenceDurationMs: inferenceSw.ElapsedMilliseconds,
+            InputTokens: inTok,
+            OutputTokens: outTok);
+
+        yield return new GroundedAnswerStreamChunk(null, true, final);
+    }
+
+    private async Task<(List<StudySearchResultItem> Chunks, long SearchMs)> RetrieveNotebookChunksAsync(
+        string query,
+        IReadOnlyList<string>? activeSourceIds,
+        string? collectionId,
+        string userId,
+        CancellationToken ct)
+    {
+        var searchSw = Stopwatch.StartNew();
         var searchReq = new StudySearchRequest(
             Query: query,
             UserId: userId,
             CollectionId: collectionId,
             DocumentId: activeSourceIds?.Count == 1 ? activeSourceIds[0] : null,
-            MaxResults: 8,
+            MaxResults: 10,
             MinScore: 0.05
         );
 
-        var searchResponse = await _searchService.SearchAsync(searchReq, ct);
+        var searchResponse = await _searchService.SearchAsync(searchReq, ct).ConfigureAwait(false);
         searchSw.Stop();
 
-        // 2. Filter to active notebook sources if specified
         var candidates = searchResponse.Results.AsEnumerable();
         if (activeSourceIds != null && activeSourceIds.Count > 0)
         {
@@ -100,106 +218,235 @@ public sealed class StudyGroundedAnswerSynthesizer
             candidates = candidates.Where(c => allowedSet.Contains(c.DocumentId));
         }
 
-        var matchingChunks = candidates.Take(5).ToList();
+        // Also explicitly support empty ActiveSourceIds when user unchecked ALL sources in a notebook
+        if (activeSourceIds != null && activeSourceIds.Count == 0)
+        {
+            candidates = Enumerable.Empty<StudySearchResultItem>();
+        }
 
-        // 3. Case A: Zero matching sources
+        return (candidates.Take(6).ToList(), searchSw.ElapsedMilliseconds);
+    }
+
+    private async Task<GroundedAnswerResult> GenerateNotebookGroundedAnswerCoreAsync(
+        string query,
+        string? notebookId,
+        IReadOnlyList<string>? activeSourceIds,
+        string? collectionId,
+        string userId,
+        TeachingMode mode,
+        LearningLanguage language,
+        bool strictGroundedOnly,
+        string? modelId,
+        IReadOnlyList<StudyNotebookMessage>? conversationHistory,
+        CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(query);
+
+        var (matchingChunks, searchMs) = await RetrieveNotebookChunksAsync(query, activeSourceIds, collectionId, userId, ct).ConfigureAwait(false);
+
+        // Zero matching sources
         if (matchingChunks.Count == 0)
         {
             if (strictGroundedOnly)
             {
                 var refusal = language == LearningLanguage.Malayalam
-                    ? $"ശ്രദ്ധിക്കുക: നിങ്ങൾ തിരഞ്ഞെടുത്ത സ്രോതസ്സുകളിൽ '{query}' എന്ന ചോദ്യത്തിനാവശ്യമായ വിവരങ്ങൾ ലഭ്യമല്ല. വ്യാജ വിവരങ്ങൾ ഒഴിവാക്കാൻ, ഉത്തരങ്ങൾ അപ്‌ലോഡ് ചെയ്ത രേഖകളിൽ മാത്രമായി പരിമിതപ്പെടുത്തിയിരിക്കുന്നു."
-                    : $"*No relevant information was found in your selected sources for:* \"{query}\"\n\nIn strict grounded mode, answers are restricted exclusively to your verified source passages to prevent speculation or hallucinations.";
+                    ? $"ശ്രദ്ധിക്കുക: നിങ്ങളുടെ അപ്‌ലോഡ് ചെയ്ത രേഖകളിൽ ഈ ചോദ്യത്തിനാവശ്യമായ വിവരങ്ങൾ ലഭ്യമായിട്ടില്ല. അടിസ്ഥാന തത്വങ്ങൾ വിശകലനം ചെയ്യാൻ '{query}' സംബന്ധിച്ച സ്രോതസ്സുകൾ നോട്ട്ബുക്കിലേക്ക് അപ്‌ലോഡ് ചെയ്യുക."
+                    : $"*No relevant passages were found in your indexed study documents or found in your selected sources for:* \"{query}\"\n\nIn strict grounded mode, answers are restricted exclusively to your verified source passages to prevent speculation or hallucinations.";
 
                 return new GroundedAnswerResult(
                     Answer: refusal,
                     IsGroundedInSources: false,
                     CitedSources: [],
-                    SearchDurationMs: searchSw.ElapsedMilliseconds,
+                    SearchDurationMs: searchMs,
                     VerifiedCitations: [],
                     ModelUsed: "none"
                 );
             }
-            else
-            {
-                var ungroundedMsg = language == LearningLanguage.Malayalam
-                    ? $"*ശ്രദ്ധിക്കുക: നിങ്ങളുടെ അപ്‌ലോഡ് ചെയ്ത രേഖകളിൽ ഈ ചോദ്യത്തിനാവശ്യമായ വിവരങ്ങൾ ലഭ്യമായിട്ടില്ല. പൊതുവായ അറിവിന്റെ അടിസ്ഥാനത്തിൽ നൽകുന്ന വിവരണം താഴെ നൽകുന്നു:*\n\n"
-                    : $"*Note: No relevant passages were found in your indexed study documents. The following response is synthesized from general foundational curriculum knowledge:*\n\n";
 
-                var fallback = SynthesizeFallbackAnswer(query, mode, language);
-                return new GroundedAnswerResult(
-                    Answer: ungroundedMsg + fallback,
-                    IsGroundedInSources: false,
-                    CitedSources: [],
-                    SearchDurationMs: searchSw.ElapsedMilliseconds,
-                    VerifiedCitations: [],
-                    ModelUsed: "general-knowledge"
-                );
+            // General model knowledge mode: invoke real configured LLM if available (clearly labeled!)
+            var effectiveModelId = await ResolvePreferredModelIdAsync(modelId, userId, ct).ConfigureAwait(false);
+            if (_inferenceEngine != null)
+            {
+                try
+                {
+                    var genReq = new SparkInferenceRequest
+                    {
+                        ModelId = effectiveModelId,
+                        SystemPrompt = language == LearningLanguage.Malayalam
+                            ? "You are a helpful academic tutor. Answer clearly in natural Malayalam while keeping technical terminology in English. Be honest about uncertainty."
+                            : "You are a helpful academic tutor. Answer accurately from general knowledge and explicitly clarify what is general background versus source-verified.",
+                        Messages = BuildHistoryMessages(conversationHistory, query),
+                        Temperature = 0.4,
+                        MaxTokens = 1500,
+                        TaskCategory = SparkTaskCategory.SimpleConversation
+                    };
+                    var genResp = await _inferenceEngine.CompleteChatAsync(genReq, ct).ConfigureAwait(false);
+                    var cleanedGen = StudyContextBuilder.CleanThinkingContent(genResp.Content);
+                    if (genResp.Success && !string.IsNullOrWhiteSpace(cleanedGen))
+                    {
+                        await RecordTokenUsageAsync(userId, genResp.InputTokens, genResp.OutputTokens, ct).ConfigureAwait(false);
+                        var prefix = language == LearningLanguage.Malayalam
+                            ? "> **General Model Knowledge (സ്രോതസ്സുകളിൽ ലഭ്യമല്ലാത്തതിനാൽ AI പൊതുവിജ്ഞാനം ഉപയോഗിക്കുന്നു):**\n\n"
+                            : "> **General Model Knowledge (Not found in selected notebook sources):**\n\n";
+                        return new GroundedAnswerResult(
+                            Answer: prefix + cleanedGen,
+                            IsGroundedInSources: false,
+                            CitedSources: [],
+                            SearchDurationMs: searchMs,
+                            VerifiedCitations: [],
+                            ModelUsed: genResp.ModelUsed,
+                            InputTokens: genResp.InputTokens,
+                            OutputTokens: genResp.OutputTokens,
+                            LimitationNotice: "Answer drawn from general model knowledge because no matching passages were found in selected sources."
+                        );
+                    }
+                }
+                catch
+                {
+                    // Fall through to honest provider-unavailable response
+                }
             }
+
+            var noProviderNotice = language == LearningLanguage.Malayalam
+                ? $"ശ്രദ്ധിക്കുക: നിങ്ങളുടെ അപ്‌ലോഡ് ചെയ്ത രേഖകളിൽ ഈ ചോദ്യത്തിനാവശ്യമായ വിവരങ്ങൾ ലഭ്യമായിട്ടില്ല. '{query}' വിഷയത്തിൽ അടിസ്ഥാന തത്വങ്ങൾ വിശകലനം ചെയ്യുന്നതിന് ഒരു AI Model Provider കണക്റ്റ് ചെയ്യുകയോ സ്രോതസ്സുകൾ ചേർക്കുകയോ ചെയ്യുക."
+                : $"*No relevant passages were found in your indexed study documents or found in your selected sources for:* \"{query}\"\n\nNo AI model provider (Ollama, Gemini, OpenAI, or Anthropic) responded to provide a general knowledge answer. Configure a model in Study Settings or upload relevant sources.";
+
+            return new GroundedAnswerResult(
+                Answer: noProviderNotice,
+                IsGroundedInSources: false,
+                CitedSources: [],
+                SearchDurationMs: searchMs,
+                VerifiedCitations: [],
+                ModelUsed: "none",
+                LimitationNotice: "No matching sources and no connected AI provider."
+            );
         }
 
-        // 4. Case B: Perform LLM Grounded Generation
+        // Perform LLM Grounded Generation
         var inferenceSw = Stopwatch.StartNew();
-        string modelUsed = "spark-rag-grounded";
+        string? providerError = null;
+        var selectedModel = await ResolvePreferredModelIdAsync(modelId, userId, ct).ConfigureAwait(false);
 
         if (_inferenceEngine != null)
         {
             try
             {
-                var systemPrompt = BuildGroundedSystemPrompt(mode, language);
-                var userPromptWithSources = BuildGroundedUserPrompt(query, matchingChunks, language);
-
-                var req = new SparkInferenceRequest
-                {
-                    Messages =
-                    [
-                        new SparkInferenceMessage("user", userPromptWithSources)
-                    ],
-                    SystemPrompt = systemPrompt,
-                    Temperature = 0.2, // Low temperature for high factual accuracy
-                    MaxTokens = 2048,
-                    TaskCategory = SparkTaskCategory.DocumentAnalysis
-                };
-
-                var completion = await _inferenceEngine.CompleteChatAsync(req, ct);
-                if (completion.Success && !string.IsNullOrWhiteSpace(completion.Content))
+                var req = BuildInferenceRequest(query, matchingChunks, mode, language, selectedModel, conversationHistory);
+                var completion = await _inferenceEngine.CompleteChatAsync(req, ct).ConfigureAwait(false);
+                var cleanedContent = StudyContextBuilder.CleanThinkingContent(completion.Content);
+                if (completion.Success && !string.IsNullOrWhiteSpace(cleanedContent))
                 {
                     inferenceSw.Stop();
-                    modelUsed = completion.ModelUsed;
-
-                    // Verify citations against real chunks
                     var verifiedCitations = new List<StudyChunkCitation>();
-                    var verifiedAnswer = VerifyAndFormatCitations(completion.Content, matchingChunks, verifiedCitations);
+                    var verifiedAnswer = VerifyAndFormatCitations(cleanedContent, matchingChunks, verifiedCitations);
+                    await RecordTokenUsageAsync(userId, completion.InputTokens, completion.OutputTokens, ct).ConfigureAwait(false);
 
                     return new GroundedAnswerResult(
                         Answer: verifiedAnswer,
                         IsGroundedInSources: true,
                         CitedSources: matchingChunks,
-                        SearchDurationMs: searchSw.ElapsedMilliseconds,
+                        SearchDurationMs: searchMs,
                         VerifiedCitations: verifiedCitations,
-                        ModelUsed: modelUsed,
-                        InferenceDurationMs: inferenceSw.ElapsedMilliseconds
+                        ModelUsed: completion.ModelUsed,
+                        InferenceDurationMs: inferenceSw.ElapsedMilliseconds,
+                        InputTokens: completion.InputTokens,
+                        OutputTokens: completion.OutputTokens
                     );
                 }
+                providerError = completion.ErrorMessage ?? "Model returned empty output.";
             }
-            catch
+            catch (Exception ex)
             {
-                // Fall through to deterministic synthesizer if inference engine errors
+                providerError = ex.Message;
             }
         }
 
         inferenceSw.Stop();
+        var notice = _inferenceEngine == null
+            ? "No AI provider configured; presenting verified extractive source passages."
+            : $"AI provider could not complete generation ({providerError}); presenting verified extractive source passages.";
 
-        // 5. Case C: Deterministic synthesis if LLM engine is unavailable
+        return BuildDeterministicGroundedResult(matchingChunks, mode, language, searchMs, inferenceSw.ElapsedMilliseconds, notice);
+    }
+
+    private async Task<string?> ResolvePreferredModelIdAsync(string? requestedModelId, string userId, CancellationToken ct)
+    {
+        if (!string.IsNullOrWhiteSpace(requestedModelId)) return requestedModelId;
+        if (_dataStore == null) return null;
+        try
+        {
+            var settings = await _dataStore.GetStudyDivisionSettingsAsync(userId, ct).ConfigureAwait(false);
+            return string.IsNullOrWhiteSpace(settings.PreferredModelId) ? null : settings.PreferredModelId;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task RecordTokenUsageAsync(string userId, int inputTokens, int outputTokens, CancellationToken ct)
+    {
+        if (_dataStore == null || (inputTokens == 0 && outputTokens == 0)) return;
+        try
+        {
+            var settings = await _dataStore.GetStudyDivisionSettingsAsync(userId, ct).ConfigureAwait(false);
+            settings.TotalInputTokens += Math.Max(0, inputTokens);
+            settings.TotalOutputTokens += Math.Max(0, outputTokens);
+            await _dataStore.SaveStudyDivisionSettingsAsync(settings, userId, ct).ConfigureAwait(false);
+        }
+        catch { }
+    }
+
+    private static List<SparkInferenceMessage> BuildHistoryMessages(
+        IReadOnlyList<StudyNotebookMessage>? history,
+        string currentUserPrompt)
+    {
+        var messages = new List<SparkInferenceMessage>();
+        if (history != null)
+        {
+            foreach (var h in history.TakeLast(6))
+            {
+                var role = h.Sender == StudyMessageSender.Tutor ? "assistant" : "user";
+                messages.Add(new SparkInferenceMessage(role, h.Content));
+            }
+        }
+        messages.Add(new SparkInferenceMessage("user", currentUserPrompt));
+        return messages;
+    }
+
+    private static SparkInferenceRequest BuildInferenceRequest(
+        string query,
+        IReadOnlyList<StudySearchResultItem> matchingChunks,
+        TeachingMode mode,
+        LearningLanguage language,
+        string? modelId,
+        IReadOnlyList<StudyNotebookMessage>? history)
+    {
+        var systemPrompt = BuildGroundedSystemPrompt(mode, language);
+        var userPromptWithSources = BuildGroundedUserPrompt(query, matchingChunks, language);
+        return new SparkInferenceRequest
+        {
+            ModelId = modelId,
+            Messages = BuildHistoryMessages(history, userPromptWithSources),
+            SystemPrompt = systemPrompt,
+            Temperature = 0.2,
+            MaxTokens = 2048,
+            TaskCategory = SparkTaskCategory.DocumentAnalysis
+        };
+    }
+
+    private static GroundedAnswerResult BuildDeterministicGroundedResult(
+        List<StudySearchResultItem> matchingChunks,
+        TeachingMode mode,
+        LearningLanguage language,
+        long searchMs,
+        long inferenceMs,
+        string? limitationNotice)
+    {
         var sb = new StringBuilder();
-        if (language == LearningLanguage.Malayalam)
-        {
-            sb.AppendLine("### പഠന രേഖകളിൽനിന്നുള്ള ആധികാരിക വിശദീകരണം\n");
-        }
-        else
-        {
-            sb.AppendLine("### Grounded Document Synthesis\n");
-        }
+        sb.AppendLine(language == LearningLanguage.Malayalam
+            ? "### പഠന രേഖകളിൽനിന്നുള്ള ആധികാരിക വിശദീകരണം\n"
+            : "### Grounded Document Synthesis (Extractive Passage View)\n");
 
         var topChunk = matchingChunks[0];
         sb.AppendLine(topChunk.Content);
@@ -241,10 +488,11 @@ public sealed class StudyGroundedAnswerSynthesizer
             Answer: sb.ToString().Trim(),
             IsGroundedInSources: true,
             CitedSources: matchingChunks,
-            SearchDurationMs: searchSw.ElapsedMilliseconds,
+            SearchDurationMs: searchMs,
             VerifiedCitations: citations,
-            ModelUsed: "deterministic-synthesizer",
-            InferenceDurationMs: inferenceSw.ElapsedMilliseconds
+            ModelUsed: "extractive-grounded-retrieval",
+            InferenceDurationMs: inferenceMs,
+            LimitationNotice: limitationNotice
         );
     }
 
@@ -296,13 +544,28 @@ public sealed class StudyGroundedAnswerSynthesizer
         return sb.ToString();
     }
 
+    public StudyCitationVerificationResult VerifyCitations(
+        string draftMarkdown,
+        IReadOnlyList<StudySearchResultItem> turnContextChunks)
+    {
+        var validCitations = new List<StudyChunkCitation>();
+        var rejected = new List<string>();
+        var sanitized = VerifyAndFormatCitations(draftMarkdown, turnContextChunks, validCitations, rejected);
+        return new StudyCitationVerificationResult(
+            AllCitationsValid: rejected.Count == 0,
+            ValidCitations: validCitations,
+            RejectedHallucinatedIds: rejected,
+            SanitizedMarkdown: sanitized);
+    }
+
     private static string VerifyAndFormatCitations(
         string draftMarkdown,
         IReadOnlyList<StudySearchResultItem> candidateChunks,
-        List<StudyChunkCitation> outVerifiedCitations)
+        List<StudyChunkCitation> outVerifiedCitations,
+        List<string>? outRejectedIds = null)
     {
         // Replace [chunk:N] or [chunk:id] with verified citations
-        var formatted = Regex.Replace(draftMarkdown, @"\[chunk:(\d+|[a-zA-Z0-9_\-]+)\]", match =>
+        var formatted = Regex.Replace(draftMarkdown ?? string.Empty, @"\[chunk:(\d+|[a-zA-Z0-9_\-]+)\]", match =>
         {
             var rawKey = match.Groups[1].Value;
 
@@ -339,20 +602,11 @@ public sealed class StudyGroundedAnswerSynthesizer
                 return $" [{citIdx} 📄 {matchedChunk.DocumentTitle}, p.{matchedChunk.PageNumber}]";
             }
 
-            // Hallucinated or unknown citation ID: strip tag
+            // Hallucinated or unknown citation ID: record rejection & strip fabricated tag
+            outRejectedIds?.Add(rawKey);
             return string.Empty;
         });
 
         return formatted.Trim();
-    }
-
-    private static string SynthesizeFallbackAnswer(string query, TeachingMode mode, LearningLanguage language)
-    {
-        if (language == LearningLanguage.Malayalam)
-        {
-            return $"ചോദ്യം: '{query}'. അടിസ്ഥാന തത്വങ്ങൾ വിശകലനം ചെയ്യുമ്പോൾ, വിഷയം സമഗ്രമായി മനസ്സിലാക്കുന്നതിന് പ്രധാന ആശയങ്ങൾ ക്രമമായി വേർതിരിച്ചു പഠിക്കേണ്ടതുണ്ട്.";
-        }
-
-        return $"Regarding '{query}': Conceptually, this topic operates on fundamental principles of modularity, logical abstraction, and step-by-step verification.";
     }
 }

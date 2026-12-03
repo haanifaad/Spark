@@ -418,6 +418,7 @@ let currentMode = '{{initialMode}}';
 let currentState = 'LISTENING';
 let currentAudioLevel = 0.2;
 let phase = 0;
+let isVisualizerPaused = false;
 
 // Setup Standard Soundbars
 const leftWrap = document.getElementById('standard-bars-left');
@@ -618,8 +619,19 @@ function render() {
     }
   }
 
-  requestAnimationFrame(render);
+  if (!isVisualizerPaused) {
+    requestAnimationFrame(render);
+  }
 }
+
+window.setVisualizerPaused = function(paused) {
+  const nextPaused = !!paused;
+  if (isVisualizerPaused === nextPaused) return;
+  isVisualizerPaused = nextPaused;
+  if (!isVisualizerPaused) {
+    requestAnimationFrame(render);
+  }
+};
 
 // Public Bridge Functions called by WinUI C#
 window.setVisualMode = function(mode) {

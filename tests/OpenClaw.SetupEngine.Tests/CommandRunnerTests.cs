@@ -141,7 +141,10 @@ public class CommandRunnerTests
 
             var output = result.Stdout + result.Stderr;
             Assert.NotEmpty(output);
-            Assert.Contains("WSL version", output, StringComparison.OrdinalIgnoreCase);
+            Assert.True(
+                output.Contains("WSL version", StringComparison.OrdinalIgnoreCase) ||
+                output.Contains("Windows Subsystem for Linux", StringComparison.OrdinalIgnoreCase),
+                $"Unexpected wsl --version output: {output}");
             Assert.DoesNotContain('\0', output);
 
             var jsonl = await File.ReadAllTextAsync(logPath);

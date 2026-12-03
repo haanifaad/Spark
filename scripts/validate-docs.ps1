@@ -48,6 +48,13 @@ function Test-IsMaintainedMarkdown([System.IO.FileInfo]$file) {
     if ($file.Name -in @("THIRD_PARTY_NOTICES.md", "VENDORED.md")) {
         return $false
     }
+    # Creativity skill bundles and generated audit/architecture reports use external markdown conventions.
+    if ($path -match "[\\/](src[\\/]skills[\\/]creativity|Documentation|QA-Audit)[\\/]") {
+        return $false
+    }
+    if ($file.Name -like "SPARK*" -or $file.Name -like "STUDY_*") {
+        return $false
+    }
     return $true
 }
 
@@ -61,7 +68,7 @@ function Normalize-VisibleText([string]$value) {
 . (Join-Path $scriptRoot "MarkdownValidation.ps1")
 
 $gitMarkdownPaths = @(
-    & git -C $repoRootPath ls-files --cached --others --exclude-standard -- "*.md"
+    & git -c core.quotepath=false -C $repoRootPath ls-files --cached --others --exclude-standard -- "*.md"
 )
 $gitMarkdownSucceeded = $LASTEXITCODE -eq 0
 $global:LASTEXITCODE = 0

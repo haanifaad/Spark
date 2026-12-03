@@ -54,7 +54,12 @@ function Get-RelativePath {
         [Parameter(Mandatory = $true)][string]$Path
     )
 
-    [System.IO.Path]::GetRelativePath($Root, $Path).Replace('/', '\')
+    $normalizedRoot = $Root.TrimEnd('\', '/') + '\'
+    if ($Path.StartsWith($normalizedRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $Path.Substring($normalizedRoot.Length).Replace('/', '\')
+    }
+
+    return $Path.Replace('/', '\')
 }
 
 function Add-MicrosoftSignatureErrors {

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -11,11 +10,11 @@ using OpenClaw.Shared.Browser;
 namespace OpenClaw.Shared.Capabilities;
 
 /// <summary>
-/// Native in-process browser automation capability for SPARK.
-/// Operates within a strictly isolated sandbox profile directory and enforces
-/// SSRF and egress protection to prevent loopback request forgery.
+/// Isolated browser capability delegating strictly to real Playwright (<see cref="ISparkBrowserWorker"/>)
+/// with DNS-pinned SSRF egress defense and per-capability browser context isolation.
+/// Zero in-memory HTML/DOM simulation.
 /// </summary>
-public sealed class IsolatedBrowserCapability : NodeCapabilityBase
+public sealed class IsolatedBrowserCapability : NodeCapabilityBase, IAsyncDisposable
 {
     public const string NavigateCommand = "browser.navigate";
     public const string ClickCommand = "browser.click";
@@ -33,26 +32,43 @@ public sealed class IsolatedBrowserCapability : NodeCapabilityBase
     ];
 
     private readonly string _profileDirectory;
-    private string? _currentUrl;
-    private string? _pageTitle;
+    private readonly ISparkBrowserWorker _worker;
+    private readonly bool _ownsWorker;
+    private readonly bool _allowLoopbackTestExemption;
+    private string? _contextId;
 
     public override string Category => "browser";
     public override IReadOnlyList<string> Commands => SupportedCommands;
 
-    public IsolatedBrowserCapability(IOpenClawLogger logger, string? profileDirectory = null)
+    public IsolatedBrowserCapability(
+        IOpenClawLogger logger,
+        string? profileDirectory = null,
+        ISparkBrowserWorker? browserWorker = null,
+        bool allowLoopbackTestExemption = false)
         : base(logger)
     {
         _profileDirectory = profileDirectory ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "OpenClaw",
+            "SPARK",
             "BrowserProfiles",
             "AgentProfile");
 
         Directory.CreateDirectory(_profileDirectory);
+        _allowLoopbackTestExemption = allowLoopbackTestExemption;
+        if (browserWorker != null)
+        {
+            _worker = browserWorker;
+            _ownsWorker = false;
+        }
+        else
+        {
+            _worker = new PlaywrightBrowserWorker(allowLoopbackTestExemption: allowLoopbackTestExemption);
+            _ownsWorker = true;
+        }
     }
 
-    public override async Task<NodeInvokeResponse> ExecuteAsync(NodeInvokeRequest request)
-        => await ExecuteAsync(request, CancellationToken.None).ConfigureAwait(false);
+    public override Task<NodeInvokeResponse> ExecuteAsync(NodeInvokeRequest request)
+        => ExecuteAsync(request, CancellationToken.None);
 
     public override async Task<NodeInvokeResponse> ExecuteAsync(NodeInvokeRequest request, CancellationToken cancellationToken)
     {
@@ -60,223 +76,214 @@ public sealed class IsolatedBrowserCapability : NodeCapabilityBase
 
         return request.Command switch
         {
-            NavigateCommand => await HandleNavigateAsync(request.Args).ConfigureAwait(false),
-            ClickCommand => await HandleClickAsync(request.Args).ConfigureAwait(false),
-            TypeCommand => await HandleTypeAsync(request.Args).ConfigureAwait(false),
-            ExtractCommand => await HandleExtractAsync(request.Args).ConfigureAwait(false),
-            ScreenshotCommand => await HandleScreenshotAsync(request.Args).ConfigureAwait(false),
+            NavigateCommand => await HandleNavigateAsync(request.Args, cancellationToken).ConfigureAwait(false),
+            ClickCommand => await HandleClickAsync(request.Args, cancellationToken).ConfigureAwait(false),
+            TypeCommand => await HandleTypeAsync(request.Args, cancellationToken).ConfigureAwait(false),
+            ExtractCommand => await HandleExtractAsync(request.Args, cancellationToken).ConfigureAwait(false),
+            ScreenshotCommand => await HandleScreenshotAsync(cancellationToken).ConfigureAwait(false),
             _ => Error($"Unknown browser command '{request.Command}'.")
         };
     }
 
-    private Task<NodeInvokeResponse> HandleNavigateAsync(JsonElement args)
+    private async Task<string> EnsureContextAsync(CancellationToken ct)
+    {
+        if (!string.IsNullOrEmpty(_contextId))
+            return _contextId;
+
+        _contextId = await _worker.CreateContextAsync(new BrowserContextOptions(
+            ContextId: $"cap_{Guid.NewGuid().ToString("N")[..8]}",
+            Headless: true,
+            EphemeralProfile: true,
+            AllowLoopbackTestExemption: _allowLoopbackTestExemption), ct).ConfigureAwait(false);
+        return _contextId;
+    }
+
+    private async Task<NodeInvokeResponse> HandleNavigateAsync(JsonElement args, CancellationToken ct)
     {
         var url = GetStringArg(args, "url");
         if (string.IsNullOrWhiteSpace(url))
-        {
-            return Task.FromResult(Error("Missing required argument 'url'."));
-        }
+            return Error("Missing required argument 'url'.");
 
-        var (allowed, reason) = BrowserSsrfGuard.CheckUrl(url);
-        if (!allowed)
+        var pinned = await BrowserSsrfGuard.ValidateAndResolveAsync(
+            url,
+            allowLoopbackTestExemption: _allowLoopbackTestExemption,
+            ct: ct).ConfigureAwait(false);
+
+        if (!pinned.IsAllowed)
         {
-            Logger.Warn($"Blocked SSRF browser navigation to '{url}': {reason}");
-            return Task.FromResult(new NodeInvokeResponse
+            Logger.Warn($"Blocked SSRF browser navigation to '{url}': {pinned.BlockReason}");
+            return new NodeInvokeResponse
             {
                 Ok = false,
-                Error = $"Navigation blocked by SSRF policy: {reason}",
+                Error = $"Navigation blocked by SSRF policy: {pinned.BlockReason}",
                 ErrorCode = "SSRF_EGRESS_BLOCKED"
+            };
+        }
+
+        try
+        {
+            var ctxId = await EnsureContextAsync(ct).ConfigureAwait(false);
+            var axSnap = await _worker.NavigateAndSnapshotAsync(ctxId, url, ct).ConfigureAwait(false);
+
+            return Success(new
+            {
+                url = axSnap.Url,
+                title = axSnap.Title,
+                epoch = axSnap.Epoch,
+                axTree = axSnap.CompactMarkdownTree,
+                refCount = axSnap.Refs.Count,
+                profileDir = _profileDirectory,
+                engine = "Playwright"
             });
         }
-
-        _currentUrl = url;
-        _pageTitle = $"Page at {url}";
-
-        Logger.Info($"Isolated browser navigating to '{url}' with profile in '{_profileDirectory}'");
-
-        return Task.FromResult(Success(new
+        catch (UnauthorizedAccessException ex)
         {
-            url = _currentUrl,
-            title = _pageTitle,
-            status = 200,
-            profileDir = _profileDirectory
-        }));
+            return new NodeInvokeResponse
+            {
+                Ok = false,
+                Error = ex.Message,
+                ErrorCode = "SSRF_EGRESS_BLOCKED"
+            };
+        }
+        catch (Exception ex)
+        {
+            return Error($"Playwright navigation failed: {ex.Message}");
+        }
     }
 
-    private Task<NodeInvokeResponse> HandleClickAsync(JsonElement args)
+    private async Task<NodeInvokeResponse> HandleClickAsync(JsonElement args, CancellationToken ct)
     {
+        var refId = GetStringArg(args, "refId");
         var selector = GetStringArg(args, "selector");
-        if (string.IsNullOrWhiteSpace(selector))
-        {
-            return Task.FromResult(Error("Missing required argument 'selector'."));
-        }
+        int expectedEpoch = args.TryGetProperty("epoch", out var epEl) && epEl.ValueKind == JsonValueKind.Number
+            ? epEl.GetInt32()
+            : -1;
 
-        if (string.IsNullOrWhiteSpace(_currentUrl))
+        try
         {
-            return Task.FromResult(Error("Browser has not navigated to any page. Call browser.navigate first."));
-        }
+            var ctxId = await EnsureContextAsync(ct).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(refId))
+            {
+                if (expectedEpoch < 0)
+                {
+                    var live = await _worker.CaptureLiveSnapshotAsync(ct).ConfigureAwait(false);
+                    expectedEpoch = live.DomSnapshotEpoch;
+                }
+                var snap = await _worker.ExecuteRefActionAsync(ctxId, new BrowserRefAction("click", refId, expectedEpoch), ct).ConfigureAwait(false);
+                return Success(new { url = snap.Url, epoch = snap.Epoch, axTree = snap.CompactMarkdownTree });
+            }
 
-        Logger.Info($"Browser simulated click on '{selector}'");
-        return Task.FromResult(Success(new
+            if (!string.IsNullOrWhiteSpace(selector) && _worker is PlaywrightBrowserWorker pw)
+            {
+                var snap = await pw.ClickAsync(selector, bySelector: true, ct).ConfigureAwait(false);
+                return Success(new { url = snap.ActiveUrl, epoch = snap.DomSnapshotEpoch, axTree = snap.CompactMarkdownTree });
+            }
+
+            return Error("Missing required argument 'refId' or 'selector'.");
+        }
+        catch (Exception ex)
         {
-            clicked = true,
-            selector,
-            url = _currentUrl
-        }));
+            return Error($"Click failed: {ex.Message}");
+        }
     }
 
-    private Task<NodeInvokeResponse> HandleTypeAsync(JsonElement args)
+    private async Task<NodeInvokeResponse> HandleTypeAsync(JsonElement args, CancellationToken ct)
     {
+        var refId = GetStringArg(args, "refId");
         var selector = GetStringArg(args, "selector");
         var text = GetStringArg(args, "text");
-        if (string.IsNullOrWhiteSpace(selector))
+        int expectedEpoch = args.TryGetProperty("epoch", out var epEl) && epEl.ValueKind == JsonValueKind.Number
+            ? epEl.GetInt32()
+            : -1;
+
+        if (string.IsNullOrEmpty(text))
+            return Error("Missing required argument 'text'.");
+
+        try
         {
-            return Task.FromResult(Error("Missing required argument 'selector'."));
-        }
-
-        Logger.Info($"Browser typed {text?.Length ?? 0} characters into '{selector}'");
-        return Task.FromResult(Success(new
-        {
-            typed = true,
-            selector,
-            length = text?.Length ?? 0
-        }));
-    }
-
-    private static readonly string[] PossibleEdgePaths =
-    [
-        @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        @"C:\Program Files\Microsoft\Edge\Application\msedge.exe"
-    ];
-
-    private static string? FindEdgeExecutable()
-    {
-        return PossibleEdgePaths.FirstOrDefault(File.Exists);
-    }
-
-    private async Task<NodeInvokeResponse> HandleExtractAsync(JsonElement args)
-    {
-        var selector = GetStringArg(args, "selector", "body");
-        if (string.IsNullOrWhiteSpace(_currentUrl))
-        {
-            return Error("Browser has not navigated to any page.");
-        }
-
-        var edgePath = FindEdgeExecutable();
-        if (edgePath != null && File.Exists(edgePath))
-        {
-            try
+            var ctxId = await EnsureContextAsync(ct).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(refId))
             {
-                var psi = new ProcessStartInfo
+                if (expectedEpoch < 0)
                 {
-                    FileName = edgePath,
-                    Arguments = $"--headless=new --disable-gpu --no-first-run --no-default-browser-check --user-data-dir=\"{_profileDirectory}\" --dump-dom \"{_currentUrl}\"",
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true
-                };
-
-                using var proc = Process.Start(psi);
-                if (proc != null)
-                {
-                    var domTask = proc.StandardOutput.ReadToEndAsync();
-                    await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
-                    var dom = await domTask;
-
-                    if (!string.IsNullOrWhiteSpace(dom))
-                    {
-                        var snippet = dom.Length > 2000 ? dom.Substring(0, 2000) + "... [truncated]" : dom;
-                        Logger.Info($"Extracted live DOM from Edge for '{_currentUrl}' ({dom.Length} bytes)");
-                        return Success(new
-                        {
-                            url = _currentUrl,
-                            title = _pageTitle,
-                            selector,
-                            content = snippet,
-                            totalBytes = dom.Length,
-                            engine = "Edge-Headless"
-                        });
-                    }
+                    var live = await _worker.CaptureLiveSnapshotAsync(ct).ConfigureAwait(false);
+                    expectedEpoch = live.DomSnapshotEpoch;
                 }
+                var snap = await _worker.ExecuteRefActionAsync(ctxId, new BrowserRefAction("fill", refId, expectedEpoch, text), ct).ConfigureAwait(false);
+                return Success(new { url = snap.Url, epoch = snap.Epoch, axTree = snap.CompactMarkdownTree });
             }
-            catch (Exception ex)
-            {
-                Logger.Warn($"Headless Edge DOM dump failed, using fallback: {ex.Message}");
-            }
-        }
 
-        return Success(new
+            if (!string.IsNullOrWhiteSpace(selector))
+            {
+                var snap = await _worker.FillFieldAsync(selector, text, isSensitive: false, ct).ConfigureAwait(false);
+                return Success(new { url = snap.ActiveUrl, epoch = snap.DomSnapshotEpoch, axTree = snap.CompactMarkdownTree });
+            }
+
+            return Error("Missing required argument 'refId' or 'selector'.");
+        }
+        catch (Exception ex)
         {
-            url = _currentUrl,
-            title = _pageTitle,
-            selector,
-            content = $"Sample extracted content from {_currentUrl} for element '{selector}'.",
-            engine = "Simulated"
-        });
+            return Error($"Type failed: {ex.Message}");
+        }
     }
 
-    private async Task<NodeInvokeResponse> HandleScreenshotAsync(JsonElement args)
+    private async Task<NodeInvokeResponse> HandleExtractAsync(JsonElement args, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(_currentUrl))
+        try
         {
-            return Error("Browser has not navigated to any page.");
-        }
-
-        var screenshotDir = Path.Combine(_profileDirectory, "Screenshots");
-        Directory.CreateDirectory(screenshotDir);
-        var screenshotFile = Path.Combine(screenshotDir, $"snap_{Guid.NewGuid():N}.png");
-
-        var edgePath = FindEdgeExecutable();
-        if (edgePath != null && File.Exists(edgePath))
-        {
-            try
+            var snap = await _worker.CaptureLiveSnapshotAsync(ct).ConfigureAwait(false);
+            return Success(new
             {
-                var psi = new ProcessStartInfo
-                {
-                    FileName = edgePath,
-                    Arguments = $"--headless=new --disable-gpu --no-first-run --no-default-browser-check --user-data-dir=\"{_profileDirectory}\" --screenshot=\"{screenshotFile}\" --window-size=1280,800 \"{_currentUrl}\"",
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true
-                };
-
-                using var proc = Process.Start(psi);
-                if (proc != null)
-                {
-                    await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
-                    if (File.Exists(screenshotFile) && new FileInfo(screenshotFile).Length > 0)
-                    {
-                        Logger.Info($"Captured live Edge screenshot to '{screenshotFile}'");
-                        return Success(new
-                        {
-                            url = _currentUrl,
-                            filePath = screenshotFile,
-                            format = "png",
-                            width = 1280,
-                            height = 800,
-                            captured = true,
-                            engine = "Edge-Headless"
-                        });
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                Logger.Warn($"Failed to run headless Edge screenshot: {ex.Message}");
-            }
+                url = snap.ActiveUrl,
+                title = snap.PageTitle,
+                epoch = snap.DomSnapshotEpoch,
+                axTree = snap.CompactMarkdownTree,
+                refs = snap.AxRefs.Select(r => new { r.RefId, r.Role, r.Name }).ToArray()
+            });
         }
-
-        return Success(new
+        catch (Exception ex)
         {
-            url = _currentUrl,
-            filePath = screenshotFile,
-            format = "png",
-            width = 1280,
-            height = 800,
-            captured = true,
-            engine = "Simulated"
-        });
+            return Error($"Extract failed: {ex.Message}");
+        }
+    }
+
+    private async Task<NodeInvokeResponse> HandleScreenshotAsync(CancellationToken ct)
+    {
+        try
+        {
+            var snap = await _worker.CaptureLiveSnapshotAsync(ct).ConfigureAwait(false);
+            return Success(new
+            {
+                url = snap.ActiveUrl,
+                epoch = snap.DomSnapshotEpoch,
+                format = "png",
+                hasScreenshot = !string.IsNullOrEmpty(snap.LatestScreenshotBase64),
+                imageBase64 = snap.LatestScreenshotBase64
+            });
+        }
+        catch (Exception ex)
+        {
+            return Error($"Screenshot failed: {ex.Message}");
+        }
+    }
+
+    private static string? GetStringArg(JsonElement args, string propName)
+    {
+        if (args.ValueKind != JsonValueKind.Object) return null;
+        return args.TryGetProperty(propName, out var el) && el.ValueKind == JsonValueKind.String
+            ? el.GetString()
+            : null;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (!string.IsNullOrEmpty(_contextId))
+        {
+            try { await _worker.CloseContextAsync(_contextId).ConfigureAwait(false); } catch { }
+        }
+        if (_ownsWorker)
+        {
+            await _worker.DisposeAsync().ConfigureAwait(false);
+        }
     }
 }

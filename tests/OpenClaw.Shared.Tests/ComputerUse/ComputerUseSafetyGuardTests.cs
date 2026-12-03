@@ -1,3 +1,5 @@
+using System;
+using System.IO;
 using System.Threading.Tasks;
 using OpenClaw.Shared.ComputerUse.Safety;
 using OpenClaw.Shared.ComputerUse.Types;
@@ -5,10 +7,23 @@ using Xunit;
 
 namespace OpenClaw.Shared.Tests.ComputerUse;
 
-public class ComputerUseSafetyGuardTests
+public class ComputerUseSafetyGuardTests : IDisposable
 {
-    private readonly ComputerUseSafetyGuard _safetyGuard = new();
+    private readonly string _stateFilePath;
+    private readonly ComputerUseSafetyGuard _safetyGuard;
     private readonly PerceptionSnapshot _dummySnapshot = new();
+
+    public ComputerUseSafetyGuardTests()
+    {
+        _stateFilePath = Path.Combine(Path.GetTempPath(), $"spark_cua_safety_{Guid.NewGuid():N}.json");
+        _safetyGuard = new ComputerUseSafetyGuard(stateFilePath: _stateFilePath);
+    }
+
+    public void Dispose()
+    {
+        _safetyGuard.Dispose();
+        try { if (File.Exists(_stateFilePath)) File.Delete(_stateFilePath); } catch { }
+    }
 
     [Fact]
     public async Task PermissionGating_DisabledByDefault_BlocksExecution()

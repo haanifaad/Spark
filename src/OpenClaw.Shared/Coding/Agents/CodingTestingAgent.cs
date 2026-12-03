@@ -91,7 +91,7 @@ public sealed class CodingTestingAgent
         var failedTests = new List<string>();
         var errorDetails = new List<string>();
 
-        // 1. .NET / VSTest / xUnit: "Passed:  10, Failed:   1, Skipped:   0, Total:  11"
+        // 1. .NET / VSTest / xUnit: "Passed:  10, Failed:   1, Skipped:   0, Total:  11" OR "Passed! - Failed: 0, Passed: 5, Skipped: 0, Total: 5"
         var netMatch = Regex.Match(output, @"Passed:\s*(\d+),\s*Failed:\s*(\d+),\s*Skipped:\s*(\d+),\s*Total:\s*(\d+)", RegexOptions.IgnoreCase);
         if (netMatch.Success)
         {
@@ -99,14 +99,21 @@ public sealed class CodingTestingAgent
             failed = int.Parse(netMatch.Groups[2].Value);
             skipped = int.Parse(netMatch.Groups[3].Value);
         }
+        else if (Regex.Match(output, @"Total tests:\s*(\d+)[\r\n\s.]+Passed:\s*(\d+)(?:[\r\n\s.]+Failed:\s*(\d+))?", RegexOptions.IgnoreCase) is { Success: true } vtMatch)
+        {
+            var vtTotal = int.Parse(vtMatch.Groups[1].Value);
+            passed = int.Parse(vtMatch.Groups[2].Value);
+            failed = vtMatch.Groups[3].Success ? int.Parse(vtMatch.Groups[3].Value) : Math.Max(0, vtTotal - passed);
+        }
         else
         {
-            // Alternative xUnit: "Total tests: 5. Passed: 5. Failed: 0. Skipped: 0"
-            var altMatch = Regex.Match(output, @"Total tests:\s*(\d+)\.\s*Passed:\s*(\d+)\.\s*Failed:\s*(\d+)", RegexOptions.IgnoreCase);
-            if (altMatch.Success)
+            // Alternative xUnit inline: "Failed: 0, Passed: 5, Skipped: 0, Total: 5"
+            var xunitInline = Regex.Match(output, @"Failed:\s*(\d+),\s*Passed:\s*(\d+),\s*Skipped:\s*(\d+),\s*Total:\s*(\d+)", RegexOptions.IgnoreCase);
+            if (xunitInline.Success)
             {
-                passed = int.Parse(altMatch.Groups[2].Value);
-                failed = int.Parse(altMatch.Groups[3].Value);
+                failed = int.Parse(xunitInline.Groups[1].Value);
+                passed = int.Parse(xunitInline.Groups[2].Value);
+                skipped = int.Parse(xunitInline.Groups[3].Value);
             }
             else
             {
